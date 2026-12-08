@@ -104,6 +104,11 @@
       tag: "",
     },
     slotModalContext: null, // { weekKey, slotKey }
+    imageCache: new Map(), // imgKey -> data:image/jpeg;base64,...
+    imageMissing: new Set(),
+    imagePending: new Map(),
+    pendingPhotoDataUrl: null,
+    pendingPhotoRemoved: false,
   };
 
   // ==================== UTILITAIRES ====================
@@ -627,6 +632,173 @@
     renderAll();
   }
 
+  // ==================== IMAGES PRIVÉES (DÉPÔT DATA) ====================
+  const RECIPE_PLACEHOLDER_ICON = `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><path d="M12 10V7"/><path d="M10 7h4"/></svg>`;
+
+  function slugifyImageKey(name) {
+    const base = normalizeText(name)
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 32);
+    return base ? `${base}_${Date.now().toString(36)}` : `plat_${Date.now().toString(36)}`;
+  }
+
+  async function fetchDishImage(imgKey) {
+    if (!imgKey || state.mode !== "github") return null;
+    if (state.imageCache.has(imgKey)) return state.imageCache.get(imgKey);
+    if (state.imageMissing.has(imgKey)) return null;
+    if (state.imagePending.has(imgKey)) return state.imagePending.get(imgKey);
+
+    const promise = (async () => {
+      try {
+        const owner = encodeURIComponent(state.cfg.owner.trim());
+        const repo = encodeURIComponent(state.cfg.repo.trim());
+        const branch = encodeURIComponent(state.cfg.branch.trim() || "main");
+        const safeKey = encodeURIComponent(imgKey);
+        const url = `https://api.github.com/repos/${owner}/${repo}/contents/images/${safeKey}.jpg?ref=${branch}`;
+
+        const res = await fetch(url, {
+          method: "GET",
+          headers: githubHeaders(state.cfg.token.trim()),
+        });
+
+        if (!res.ok) {
+          state.imageMissing.add(imgKey);
+          return null;
+        }
+        const payload = await res.json();
+        if (!payload.content) {
+          state.imageMissing.add(imgKey);
+          return null;
+        }
+        const b64 = payload.content.replace(/\s+/g, "");
+        const dataUrl = `data:image/jpeg;base64,${b64}`;
+        state.imageCache.set(imgKey, dataUrl);
+        return dataUrl;
+      } catch {
+        return null;
+      } finally {
+        state.imagePending.delete(imgKey);
+      }
+    })();
+
+    state.imagePending.set(imgKey, promise);
+    return promise;
+  }
+
+  async function uploadDishImageToGitHub(imgKey, dataUrl) {
+    if (state.mode !== "github") return;
+    const base64Content = dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+    const owner = encodeURIComponent(state.cfg.owner.trim());
+    const repo = encodeURIComponent(state.cfg.repo.trim());
+    const branch = state.cfg.branch.trim() || "main";
+    const safeKey = encodeURIComponent(imgKey);
+    const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/images/${safeKey}.jpg`;
+
+    let existingSha = null;
+    try {
+      const checkRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}`, {
+        method: "GET",
+        headers: githubHeaders(state.cfg.token.trim()),
+        cache: "no-store",
+      });
+      if (checkRes.ok) {
+        const meta = await checkRes.json();
+        existingSha = meta.sha || null;
+      }
+    } catch {
+      // ignore, create fresh
+    }
+
+    const body = {
+      message: `Photo recette : ${imgKey}`,
+      content: base64Content,
+      branch,
+    };
+    if (existingSha) body.sha = existingSha;
+
+    const putRes = await fetch(apiUrl, {
+      method: "PUT",
+      headers: {
+        ...githubHeaders(state.cfg.token.trim()),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!putRes.ok) {
+      throw new Error(`Impossible d'enregistrer la photo (${putRes.status}).`);
+    }
+
+    state.imageCache.set(imgKey, dataUrl);
+    state.imageMissing.delete(imgKey);
+  }
+
+  function resizeImageFileToDataUrl(file, maxW = 720, maxH = 480) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Lecture de l'image impossible."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Format d'image non pris en charge."));
+        img.onload = () => {
+          const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.82));
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function hydrateRecipeImages() {
+    const slots = Array.from(document.querySelectorAll("#recipes-grid .recipe-media[data-img-key]"));
+    if (!slots.length) return;
+
+    const concurrency = 4;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < slots.length) {
+        const el = slots[cursor++];
+        const key = el.dataset.imgKey;
+        if (!key) continue;
+
+        const dataUrl = await fetchDishImage(key);
+        if (!el.isConnected) continue;
+        el.classList.remove("recipe-media--loading");
+
+        if (dataUrl) {
+          const img = document.createElement("img");
+          img.className = "recipe-photo";
+          img.alt = el.dataset.dishName || "";
+          img.src = dataUrl;
+          const placeholder = el.querySelector(".recipe-placeholder");
+          if (placeholder) placeholder.remove();
+          el.prepend(img);
+          requestAnimationFrame(() => el.classList.add("has-photo"));
+        } else {
+          el.classList.add("recipe-media--placeholder");
+          if (!el.querySelector(".recipe-placeholder")) {
+            const ph = document.createElement("div");
+            ph.className = "recipe-placeholder";
+            ph.innerHTML = `${RECIPE_PLACEHOLDER_ICON}<span>Photo à ajouter</span>`;
+            el.prepend(ph);
+          }
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, slots.length) }, () => worker()));
+  }
+
   // ==================== VUE 2 : RECETTES ====================
   function renderRecipes() {
     const weekKeys = getWeekKeys();
@@ -704,15 +876,42 @@
           .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
           .join("");
 
+        const cachedUrl = dish.imgKey ? state.imageCache.get(dish.imgKey) : null;
+        const canFetch = Boolean(dish.imgKey && state.mode === "github" && !state.imageMissing.has(dish.imgKey));
+        const timePill = dish.time ? `<span class="recipe-time-pill">${escapeHtml(dish.time)} min</span>` : "";
+
+        let mediaHtml = "";
+        if (cachedUrl) {
+          mediaHtml = `
+            <div class="recipe-media has-photo">
+              <img class="recipe-photo" src="${cachedUrl}" alt="${escapeHtml(dish.name)}" />
+              ${timePill}
+            </div>
+          `;
+        } else if (canFetch) {
+          mediaHtml = `
+            <div class="recipe-media recipe-media--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}">
+              ${timePill}
+            </div>
+          `;
+        } else {
+          mediaHtml = `
+            <div class="recipe-media recipe-media--placeholder">
+              <div class="recipe-placeholder">${RECIPE_PLACEHOLDER_ICON}<span>Photo à ajouter</span></div>
+              ${timePill}
+            </div>
+          `;
+        }
+
         return `
           <article class="recipe-card">
+            ${mediaHtml}
             <div class="recipe-card-body">
               <div class="recipe-card-top">
                 <div class="recipe-badges">
                   <span class="badge ${isIdea ? "badge--idee" : "badge--perso"}">${isIdea ? "Idée" : "Mon plat"}</span>
                   <span class="badge badge--audience">${escapeHtml(formatAudienceBadge(dish.audience))}</span>
                 </div>
-                ${dish.time ? `<span class="recipe-time">${escapeHtml(dish.time)} min</span>` : ""}
               </div>
 
               <h2 class="recipe-title">${escapeHtml(dish.name)}</h2>
@@ -732,6 +931,8 @@
         `;
       })
       .join("");
+
+    hydrateRecipeImages();
   }
 
   function populateDishAudienceSelect(selectEl, selectedValue = "both") {
@@ -759,8 +960,24 @@
     return row;
   }
 
-  function openDishModal(dishId = null) {
+  function updateDishPhotoPreview(dataUrl) {
+    const box = $("dish-photo-preview");
+    const removeBtn = $("btn-remove-dish-photo");
+    if (dataUrl) {
+      box.innerHTML = `<img src="${dataUrl}" alt="Aperçu" />`;
+      removeBtn.hidden = false;
+    } else {
+      box.innerHTML = `<span>Aucune photo</span>`;
+      removeBtn.hidden = true;
+    }
+  }
+
+  async function openDishModal(dishId = null) {
     const dish = dishId ? getDishById(dishId) : null;
+    state.pendingPhotoDataUrl = null;
+    state.pendingPhotoRemoved = false;
+    $("dish-photo-input").value = "";
+
     $("modal-dish-title").textContent = dish ? "Modifier le plat" : "Nouveau plat";
     $("dish-id").value = dish ? dish.id : "";
     $("dish-name").value = dish ? dish.name : "";
@@ -780,8 +997,16 @@
       list.appendChild(createIngredientRow());
     }
 
+    updateDishPhotoPreview(null);
     $("modal-dish").hidden = false;
     $("dish-name").focus();
+
+    if (dish && dish.imgKey) {
+      const url = await fetchDishImage(dish.imgKey);
+      if (url && !$("modal-dish").hidden && $("dish-id").value === dish.id && !state.pendingPhotoDataUrl && !state.pendingPhotoRemoved) {
+        updateDishPhotoPreview(url);
+      }
+    }
   }
 
   function openAssignModal(dishId) {
@@ -1206,6 +1431,8 @@
         state.data = data;
         state.sha = sha;
         state.dirty = false;
+        state.imageCache.clear();
+        state.imageMissing.clear();
         $("conflict-banner").hidden = true;
         updateSyncStatus("ok", "Synchronisé");
         renderAll();
@@ -1363,76 +1590,121 @@
       }
     });
 
-    // Modale Recette (ajout / édition / suppression)
+    // Modale Recette (ajout / édition / suppression / photo privée)
     $("btn-add-ingredient-row").addEventListener("click", () => {
       const row = createIngredientRow();
       $("dish-ingredients-list").appendChild(row);
       row.querySelector(".ing-name").focus();
     });
 
-    $("dish-form").addEventListener("submit", (e) => {
+    $("dish-photo-input").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await resizeImageFileToDataUrl(file, 720, 480);
+        state.pendingPhotoDataUrl = dataUrl;
+        state.pendingPhotoRemoved = false;
+        updateDishPhotoPreview(dataUrl);
+      } catch (err) {
+        showToast(err.message || "Impossible de préparer cette photo.", "error");
+      }
+      e.target.value = "";
+    });
+
+    $("btn-remove-dish-photo").addEventListener("click", () => {
+      state.pendingPhotoDataUrl = null;
+      state.pendingPhotoRemoved = true;
+      updateDishPhotoPreview(null);
+    });
+
+    $("dish-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const id = $("dish-id").value;
       const name = $("dish-name").value.trim();
       if (!name) return;
 
-      const origin = $("dish-origin").value;
-      const audience = $("dish-audience").value;
-      const time = Math.max(0, parseInt($("dish-time").value, 10) || 0);
-      const tags = $("dish-tags")
-        .value.split(",")
-        .map((t) => t.trim())
-        .filter(Boolean);
-      const notes = $("dish-notes").value.trim();
+      const submitBtn = $("dish-form").querySelector('button[type="submit"]');
+      submitBtn.disabled = true;
 
-      const ingredients = [];
-      $("dish-ingredients-list")
-        .querySelectorAll(".ingredient-row")
-        .forEach((row) => {
-          const ingName = row.querySelector(".ing-name").value.trim();
-          if (!ingName) return;
-          ingredients.push({
-            name: ingName,
-            qty: row.querySelector(".ing-qty").value.trim(),
-            aisle: row.querySelector(".ing-aisle").value,
+      try {
+        const origin = $("dish-origin").value;
+        const audience = $("dish-audience").value;
+        const time = Math.max(0, parseInt($("dish-time").value, 10) || 0);
+        const tags = $("dish-tags")
+          .value.split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const notes = $("dish-notes").value.trim();
+
+        const ingredients = [];
+        $("dish-ingredients-list")
+          .querySelectorAll(".ingredient-row")
+          .forEach((row) => {
+            const ingName = row.querySelector(".ing-name").value.trim();
+            if (!ingName) return;
+            ingredients.push({
+              name: ingName,
+              qty: row.querySelector(".ing-qty").value.trim(),
+              aisle: row.querySelector(".ing-aisle").value,
+            });
           });
-        });
 
-      if (id) {
-        const existing = getDishById(id);
-        if (existing) {
-          existing.name = name;
-          existing.origin = origin;
-          existing.audience = audience;
-          existing.time = time;
-          existing.tags = tags;
-          existing.notes = notes;
-          existing.ingredients = ingredients;
+        let targetDish = id ? getDishById(id) : null;
+        let finalImgKey = targetDish ? targetDish.imgKey || "" : "";
+
+        if (state.pendingPhotoRemoved) {
+          finalImgKey = "";
+        } else if (state.pendingPhotoDataUrl) {
+          finalImgKey = finalImgKey || slugifyImageKey(name);
+          if (state.mode === "github") {
+            submitBtn.textContent = "Envoi de la photo…";
+            await uploadDishImageToGitHub(finalImgKey, state.pendingPhotoDataUrl);
+          } else {
+            state.imageCache.set(finalImgKey, state.pendingPhotoDataUrl);
+          }
         }
-        showToast("Plat mis à jour.", "ok");
-      } else {
-        const weekCounts = {};
-        getWeekKeys().forEach((wk) => (weekCounts[wk] = 0));
-        const prefix = origin === "idee" ? "i_" : "d_";
-        const newDish = {
-          id: `${prefix}${Date.now().toString(36)}`,
-          name,
-          origin,
-          audience,
-          time,
-          imgKey: "",
-          tags,
-          notes,
-          counts: weekCounts,
-          ingredients,
-        };
-        state.data.dishes.unshift(newDish);
-        showToast("Nouveau plat ajouté au carnet.", "ok");
-      }
 
-      $("modal-dish").hidden = true;
-      markDirty();
-      renderAll();
+        if (targetDish) {
+          targetDish.name = name;
+          targetDish.origin = origin;
+          targetDish.audience = audience;
+          targetDish.time = time;
+          targetDish.imgKey = finalImgKey;
+          targetDish.tags = tags;
+          targetDish.notes = notes;
+          targetDish.ingredients = ingredients;
+          showToast("Plat mis à jour.", "ok");
+        } else {
+          const weekCounts = {};
+          getWeekKeys().forEach((wk) => (weekCounts[wk] = 0));
+          const prefix = origin === "idee" ? "i_" : "d_";
+          const newDish = {
+            id: `${prefix}${Date.now().toString(36)}`,
+            name,
+            origin,
+            audience,
+            time,
+            imgKey: finalImgKey,
+            tags,
+            notes,
+            counts: weekCounts,
+            ingredients,
+          };
+          state.data.dishes.unshift(newDish);
+          showToast("Nouveau plat ajouté au carnet.", "ok");
+        }
+
+        state.pendingPhotoDataUrl = null;
+        state.pendingPhotoRemoved = false;
+        $("modal-dish").hidden = true;
+        markDirty();
+        renderAll();
+      } catch (err) {
+        showToast(err.message || "Erreur lors de l'enregistrement.", "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Enregistrer le plat";
+      }
     });
 
     $("btn-delete-dish").addEventListener("click", () => {
@@ -1630,6 +1902,8 @@
       clearSavedConfig();
       state.data = null;
       state.dirty = false;
+      state.imageCache.clear();
+      state.imageMissing.clear();
       closeAllModals();
       $("app-shell").hidden = true;
       $("auth-screen").hidden = false;

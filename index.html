@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -392,6 +392,22 @@
             <label for="dish-notes">Notes &amp; astuces</label>
             <textarea id="dish-notes" rows="2" placeholder="Astuces de préparation, accompagnement, rappel congélateur…"></textarea>
           </div>
+          <div class="field field--span2">
+            <label>Photo de la recette (stockée dans votre dépôt privé)</label>
+            <div class="dish-photo-picker">
+              <div id="dish-photo-preview" class="dish-photo-preview">
+                <span>Aucune photo</span>
+              </div>
+              <div class="dish-photo-controls">
+                <label class="btn btn--soft btn--sm file-upload-btn" for="dish-photo-input">
+                  Choisir une photo
+                </label>
+                <input type="file" id="dish-photo-input" accept="image/*" hidden />
+                <button type="button" id="btn-remove-dish-photo" class="btn btn--ghost btn--sm" hidden>Retirer</button>
+                <span class="field-hint">Redimensionnée automatiquement (720×480) et enregistrée dans <code>images/</code> de votre dépôt privé.</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="ingredients-editor">
@@ -476,6 +492,6 @@
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
