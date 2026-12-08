@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Carnet Repas — Menus, Recettes &amp; Courses</title>
+  <meta name="description" content="Carnet Repas : planifiez vos menus de la semaine, gérez vos recettes et générez automatiquement votre liste de courses depuis votre coffre-fort GitHub privé." />
+  <meta name="theme-color" content="#C4573A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Carnet Repas" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Écran de verrouillage / Connexion GitHub -->
+  <section id="auth-screen" class="auth-screen" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="icon.svg" alt="" class="auth-logo" width="48" height="48" />
+        <div>
+          <h1 id="auth-title" class="auth-title">Carnet Repas</h1>
+          <p class="auth-subtitle">Espace privé synchronisé via GitHub</p>
+        </div>
+      </div>
+
+      <p class="auth-intro">
+        Cette interface publique ne contient aucune donnée personnelle. Saisissez votre jeton sécurisé
+        (<code>github_pat_…</code>) pour ouvrir et synchroniser votre carnet privé sur cet appareil.
+      </p>
+
+      <form id="auth-form" class="auth-form" novalidate>
+        <div class="field">
+          <label for="input-token">Jeton d'accès GitHub (Fine-grained PAT)</label>
+          <div class="password-wrap">
+            <input
+              type="password"
+              id="input-token"
+              name="token"
+              placeholder="github_pat_..."
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button type="button" id="toggle-token-visibility" class="icon-btn" aria-label="Afficher ou masquer le jeton">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+          <span class="field-hint">Stocké uniquement dans le navigateur de cet appareil (jamais envoyé ailleurs que sur api.github.com).</span>
+        </div>
+
+        <details class="advanced-settings" id="auth-advanced">
+          <summary>Paramètres du dépôt privé</summary>
+          <div class="advanced-grid">
+            <div class="field">
+              <label for="input-owner">Compte GitHub</label>
+              <input type="text" id="input-owner" name="owner" placeholder="MonCompte" required />
+            </div>
+            <div class="field">
+              <label for="input-repo">Dépôt privé</label>
+              <input type="text" id="input-repo" name="repo" value="carnet-repas-data" required />
+            </div>
+            <div class="field">
+              <label for="input-branch">Branche</label>
+              <input type="text" id="input-branch" name="branch" value="main" required />
+            </div>
+            <div class="field">
+              <label for="input-path">Fichier JSON</label>
+              <input type="text" id="input-path" name="path" value="carnet-repas.json" required />
+            </div>
+          </div>
+        </details>
+
+        <div id="auth-error" class="inline-alert inline-alert--error" role="alert" hidden></div>
+
+        <button type="submit" id="btn-connect" class="btn btn--primary btn--full">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          <span>Ouvrir mon carnet</span>
+        </button>
+      </form>
+
+      <div class="auth-divider"><span>ou</span></div>
+
+      <div class="auth-secondary-actions">
+        <label class="btn btn--ghost btn--full file-upload-btn" for="local-file-input">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+          <span>Ouvrir un fichier JSON local (hors-ligne)</span>
+        </label>
+        <input type="file" id="local-file-input" accept=".json,application/json" hidden />
+      </div>
+    </div>
+  </section>
+
+  <!-- Application principale -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <img src="icon.svg" alt="" class="brand-icon" width="32" height="32" />
+          <div class="brand-text">
+            <span class="brand-name">Carnet Repas</span>
+            <span id="sync-status" class="sync-pill sync-pill--ok" title="État de la synchronisation">
+              <span class="sync-dot"></span>
+              <span id="sync-status-text">Synchronisé</span>
+            </span>
+          </div>
+        </div>
+
+        <nav class="desktop-nav" aria-label="Navigation principale">
+          <button type="button" class="nav-tab is-active" data-view="planning" id="nav-planning">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span>Planning</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="recipes" id="nav-recipes">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Recettes</span>
+            <span id="nav-recipes-count" class="nav-badge">0</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="shopping" id="nav-shopping">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>
+            <span>Courses</span>
+            <span id="nav-shopping-count" class="nav-badge">0</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="archives" id="nav-archives">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+            <span>Archives</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-sync-now" class="btn btn--soft btn--sm" title="Enregistrer maintenant sur GitHub">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span class="hide-xs">Enregistrer</span>
+          </button>
+          <button type="button" id="btn-refresh" class="icon-btn" title="Recharger depuis GitHub" aria-label="Recharger depuis GitHub">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+          <button type="button" id="btn-settings" class="icon-btn" title="Paramètres &amp; connexion" aria-label="Paramètres et connexion">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- Bannière de conflit éventuel -->
+      <div id="conflict-banner" class="conflict-banner" role="alert" hidden>
+        <div>
+          <strong>Modification détectée sur un autre appareil.</strong>
+          <span>Votre fichier privé a été mis à jour ailleurs depuis votre dernier chargement.</span>
+        </div>
+        <div class="conflict-actions">
+          <button type="button" id="btn-conflict-reload" class="btn btn--soft btn--sm">Recharger la version GitHub</button>
+          <button type="button" id="btn-conflict-force" class="btn btn--primary btn--sm">Écraser avec cet appareil</button>
+        </div>
+      </div>
+
+      <!-- VUE 1 : PLANNING -->
+      <section id="view-planning" class="view is-active" aria-labelledby="planning-heading">
+        <div class="view-header">
+          <div>
+            <h1 id="planning-heading" class="view-title">Menus de la semaine</h1>
+            <p class="view-subtitle">Cycle du vendredi soir au vendredi midi — cliquez sur un créneau pour le modifier.</p>
+          </div>
+          <div class="view-header-actions">
+            <button type="button" id="btn-archive-week" class="btn btn--soft btn--sm">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+              <span>Archiver cette semaine</span>
+            </button>
+            <button type="button" id="btn-clear-week" class="btn btn--ghost btn--sm">Réinitialiser</button>
+          </div>
+        </div>
+
+        <div class="week-toolbar">
+          <div id="week-switcher" class="segmented-control" role="tablist" aria-label="Choix de la semaine"></div>
+          <div id="week-summary" class="week-summary"></div>
+        </div>
+
+        <div id="planning-grid" class="planning-grid"></div>
+      </section>
+
+      <!-- VUE 2 : RECETTES -->
+      <section id="view-recipes" class="view" aria-labelledby="recipes-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="recipes-heading" class="view-title">Carnet de recettes</h1>
+            <p class="view-subtitle">Vos plats habituels et vos idées à tester, classés avec leurs ingrédients.</p>
+          </div>
+          <div class="view-header-actions">
+            <button type="button" id="btn-new-dish" class="btn btn--primary">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Nouveau plat</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="filters-bar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="recipes-search" placeholder="Rechercher un plat, un ingrédient, une note…" aria-label="Rechercher une recette" />
+          </div>
+
+          <div class="filter-groups">
+            <div class="segmented-control segmented-control--sm" id="origin-filter" role="group" aria-label="Filtrer par origine">
+              <button type="button" class="seg-btn is-active" data-origin="all">Tous</button>
+              <button type="button" class="seg-btn" data-origin="perso">Mes plats</button>
+              <button type="button" class="seg-btn" data-origin="idee">Idées</button>
+            </div>
+            <select id="audience-filter" class="select-pill" aria-label="Filtrer par semaine">
+              <option value="all">Toutes les semaines</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="tags-filter-bar" class="tags-filter-bar" aria-label="Filtrer par étiquette"></div>
+        <div id="recipes-grid" class="recipes-grid"></div>
+      </section>
+
+      <!-- VUE 3 : COURSES -->
+      <section id="view-shopping" class="view" aria-labelledby="shopping-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="shopping-heading" class="view-title">Liste de courses</h1>
+            <p class="view-subtitle">Générée automatiquement par rayon à partir de vos menus planifiés.</p>
+          </div>
+          <div class="view-header-actions">
+            <button type="button" id="btn-copy-shopping" class="btn btn--soft btn--sm">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copier la liste</span>
+            </button>
+            <button type="button" id="btn-uncheck-all" class="btn btn--ghost btn--sm">Tout décocher</button>
+          </div>
+        </div>
+
+        <div class="shopping-controls">
+          <div id="shopping-scope-control" class="segmented-control" role="group" aria-label="Périmètre de la liste de courses"></div>
+          <label class="toggle-check">
+            <input type="checkbox" id="toggle-hide-checked" />
+            <span>Masquer les articles cochés</span>
+          </label>
+        </div>
+
+        <div class="shopping-progress-card" id="shopping-progress-card">
+          <div class="shopping-progress-top">
+            <span id="shopping-progress-label">0 / 0 articles</span>
+            <span id="shopping-progress-pct" class="shopping-progress-pct">0 %</span>
+          </div>
+          <div class="progress-track">
+            <div id="shopping-progress-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <form id="extra-shopping-form" class="extra-shopping-form">
+          <input type="text" id="extra-item-name" placeholder="Ajouter un article hors menu (ex. café, sopalin…)" required />
+          <input type="text" id="extra-item-qty" placeholder="Qté (optionnel)" class="extra-qty-input" />
+          <select id="extra-item-aisle" aria-label="Rayon">
+            <option value="Fruits &amp; légumes">Fruits &amp; légumes</option>
+            <option value="Viande &amp; poisson">Viande &amp; poisson</option>
+            <option value="Frais &amp; crèmerie">Frais &amp; crèmerie</option>
+            <option value="Épicerie" selected>Épicerie</option>
+            <option value="Surgelés">Surgelés</option>
+            <option value="Autres">Autres</option>
+          </select>
+          <button type="submit" class="btn btn--primary btn--sm">Ajouter</button>
+        </form>
+
+        <div id="shopping-aisles" class="shopping-aisles"></div>
+      </section>
+
+      <!-- VUE 4 : ARCHIVES -->
+      <section id="view-archives" class="view" aria-labelledby="archives-heading" hidden>
+        <div class="view-header">
+          <div>
+            <h1 id="archives-heading" class="view-title">Archives &amp; sauvegardes</h1>
+            <p class="view-subtitle">Retrouvez vos anciennes semaines archivées ou exportez une copie de secours.</p>
+          </div>
+          <div class="view-header-actions">
+            <button type="button" id="btn-export-json" class="btn btn--soft btn--sm">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Télécharger JSON</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="archives-list" class="archives-list"></div>
+      </section>
+    </main>
+
+    <!-- Navigation mobile en bas d'écran -->
+    <nav class="mobile-nav" aria-label="Navigation mobile">
+      <button type="button" class="mobile-nav-btn is-active" data-view="planning">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>Planning</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-view="recipes">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        <span>Recettes</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-view="shopping">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>
+        <span>Courses</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-view="archives">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+        <span>Archives</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODALE 1 : CHOISIR UN REPAS POUR UN CRÉNEAU -->
+  <div id="modal-slot" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-slot-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-slot-title" class="modal-title">Choisir un repas</h2>
+          <p id="modal-slot-subtitle" class="modal-subtitle"></p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-slot" aria-label="Fermer">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="slot-quick-states">
+          <button type="button" id="slot-set-out" class="btn btn--soft btn--sm">À l'extérieur / Pas de cuisine</button>
+          <button type="button" id="slot-set-empty" class="btn btn--ghost btn--sm">Laisser libre</button>
+        </div>
+
+        <div class="field">
+          <label for="slot-note-input">Note pour ce créneau (optionnel)</label>
+          <input type="text" id="slot-note-input" placeholder="Ex. sortir la viande le matin, congelée, invités…" />
+        </div>
+
+        <div class="slot-picker-controls">
+          <input type="search" id="slot-dish-search" placeholder="Filtrer les plats…" aria-label="Filtrer les plats" />
+          <label class="toggle-check">
+            <input type="checkbox" id="slot-match-week" checked />
+            <span>Adaptés à cette semaine</span>
+          </label>
+        </div>
+
+        <div id="slot-dish-list" class="slot-dish-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE 2 : CRÉER / MODIFIER UNE RECETTE -->
+  <div id="modal-dish" class="modal-backdrop" hidden>
+    <div class="modal modal--lg" role="dialog" aria-modal="true" aria-labelledby="modal-dish-title">
+      <div class="modal-header">
+        <h2 id="modal-dish-title" class="modal-title">Nouveau plat</h2>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-dish" aria-label="Fermer">✕</button>
+      </div>
+      <form id="dish-form" class="modal-body">
+        <input type="hidden" id="dish-id" />
+        <div class="form-grid-2">
+          <div class="field field--span2">
+            <label for="dish-name">Nom du plat</label>
+            <input type="text" id="dish-name" required placeholder="Ex. Gratin de courgettes au parmesan" />
+          </div>
+          <div class="field">
+            <label for="dish-origin">Catégorie</label>
+            <select id="dish-origin">
+              <option value="perso">Mon plat (habituel)</option>
+              <option value="idee">Idée à tester</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dish-audience">Semaine adaptée</label>
+            <select id="dish-audience"></select>
+          </div>
+          <div class="field">
+            <label for="dish-time">Temps de préparation (min)</label>
+            <input type="number" id="dish-time" min="0" max="300" step="5" value="25" />
+          </div>
+          <div class="field">
+            <label for="dish-tags">Étiquettes (séparées par des virgules)</label>
+            <input type="text" id="dish-tags" placeholder="rapide, végé, congel, réconfortant…" />
+          </div>
+          <div class="field field--span2">
+            <label for="dish-notes">Notes &amp; astuces</label>
+            <textarea id="dish-notes" rows="2" placeholder="Astuces de préparation, accompagnement, rappel congélateur…"></textarea>
+          </div>
+        </div>
+
+        <div class="ingredients-editor">
+          <div class="ingredients-editor-header">
+            <h3>Ingrédients</h3>
+            <button type="button" id="btn-add-ingredient-row" class="btn btn--soft btn--sm">+ Ajouter un ingrédient</button>
+          </div>
+          <div id="dish-ingredients-list" class="ingredients-rows"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-dish" class="btn btn--danger-ghost" hidden>Supprimer</button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn btn--ghost" data-close-modal="modal-dish">Annuler</button>
+            <button type="submit" class="btn btn--primary">Enregistrer le plat</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODALE 3 : PLANIFIER UN PLAT DEPUIS LA PAGE RECETTES -->
+  <div id="modal-assign" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-assign-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-assign-title" class="modal-title">Ajouter au planning</h2>
+          <p id="modal-assign-dish-name" class="modal-subtitle"></p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-assign" aria-label="Fermer">✕</button>
+      </div>
+      <form id="assign-form" class="modal-body">
+        <input type="hidden" id="assign-dish-id" />
+        <div class="field">
+          <label for="assign-week">Semaine</label>
+          <select id="assign-week"></select>
+        </div>
+        <div class="field">
+          <label for="assign-slot">Créneau</label>
+          <select id="assign-slot"></select>
+        </div>
+        <div class="field">
+          <label for="assign-note">Note (optionnel)</label>
+          <input type="text" id="assign-note" placeholder="Ex. congelée, préparer la veille…" />
+        </div>
+        <div class="modal-footer">
+          <span></span>
+          <div class="modal-footer-right">
+            <button type="button" class="btn btn--ghost" data-close-modal="modal-assign">Annuler</button>
+            <button type="submit" class="btn btn--primary">Placer au menu</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODALE 4 : PARAMÈTRES & CONNEXION -->
+  <div id="modal-settings" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+      <div class="modal-header">
+        <h2 id="modal-settings-title" class="modal-title">Connexion &amp; sécurité</h2>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-settings" aria-label="Fermer">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="settings-connection-info" class="settings-info-box"></div>
+
+        <label class="toggle-check settings-toggle">
+          <input type="checkbox" id="toggle-autosave" checked />
+          <span>Sauvegarde automatique vers GitHub après chaque modification</span>
+        </label>
+
+        <div class="settings-actions">
+          <button type="button" id="btn-settings-export" class="btn btn--soft btn--full">Télécharger une copie locale (.json)</button>
+          <label class="btn btn--soft btn--full file-upload-btn" for="settings-import-input">Importer un fichier JSON local</label>
+          <input type="file" id="settings-import-input" accept=".json,application/json" hidden />
+          <button type="button" id="btn-disconnect" class="btn btn--danger-ghost btn--full">Déconnecter et effacer le jeton de cet appareil</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notifications toast -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

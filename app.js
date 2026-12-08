@@ -1,0 +1,1680 @@
+(() => {
+  "use strict";
+
+  const STORAGE_KEY_CFG = "carnet_repas_github_cfg_v1";
+  const STORAGE_KEY_PREFS = "carnet_repas_prefs_v1";
+
+  const DEFAULT_AISLES = [
+    "Fruits & légumes",
+    "Viande & poisson",
+    "Frais & crèmerie",
+    "Épicerie",
+    "Surgelés",
+    "Autres",
+  ];
+
+  // Cycle standard du vendredi soir au vendredi midi
+  const DAY_GROUPS = [
+    { label: "Vendredi", sub: "Début de semaine", slots: [{ key: "ven_soir", period: "Soir" }] },
+    {
+      label: "Samedi",
+      sub: "Week-end",
+      slots: [
+        { key: "sam_midi", period: "Midi" },
+        { key: "sam_soir", period: "Soir" },
+      ],
+    },
+    {
+      label: "Dimanche",
+      sub: "Week-end",
+      slots: [
+        { key: "dim_midi", period: "Midi" },
+        { key: "dim_soir", period: "Soir" },
+      ],
+    },
+    {
+      label: "Lundi",
+      sub: "Semaine",
+      slots: [
+        { key: "lun_midi", period: "Midi" },
+        { key: "lun_soir", period: "Soir" },
+      ],
+    },
+    {
+      label: "Mardi",
+      sub: "Semaine",
+      slots: [
+        { key: "mar_midi", period: "Midi" },
+        { key: "mar_soir", period: "Soir" },
+      ],
+    },
+    {
+      label: "Mercredi",
+      sub: "Semaine",
+      slots: [
+        { key: "mer_midi", period: "Midi" },
+        { key: "mer_soir", period: "Soir" },
+      ],
+    },
+    {
+      label: "Jeudi",
+      sub: "Semaine",
+      slots: [
+        { key: "jeu_midi", period: "Midi" },
+        { key: "jeu_soir", period: "Soir" },
+      ],
+    },
+    { label: "Vendredi", sub: "Fin de semaine", slots: [{ key: "ven_midi", period: "Midi" }] },
+  ];
+
+  const ALL_SLOTS = DAY_GROUPS.flatMap((g) =>
+    g.slots.map((s) => ({
+      key: s.key,
+      label: `${g.label} · ${s.period}`,
+    }))
+  );
+
+  // ==================== ÉTAT GLOBAL ====================
+  const state = {
+    mode: "none", // "github" | "local" | "none"
+    cfg: {
+      owner: "",
+      repo: "carnet-repas-data",
+      branch: "main",
+      path: "carnet-repas.json",
+      token: "",
+    },
+    prefs: {
+      autosave: true,
+      hideChecked: false,
+    },
+    sha: null,
+    dirty: false,
+    saving: false,
+    saveTimer: null,
+    data: null,
+    activeView: "planning",
+    activeWeek: null,
+    recipeFilters: {
+      search: "",
+      origin: "all",
+      audience: "all",
+      tag: "",
+    },
+    slotModalContext: null, // { weekKey, slotKey }
+  };
+
+  // ==================== UTILITAIRES ====================
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function capitalize(str) {
+    if (!str) return "";
+    return str.charAt(0).toUpperCase() + str.slice(1);
+  }
+
+  function detectDefaultOwner() {
+    const host = window.location.hostname || "";
+    const match = host.match(/^([a-z0-9-]+)\.github\.io$/i);
+    return match ? match[1] : "";
+  }
+
+  function decodeBase64Utf8(base64) {
+    const cleaned = base64.replace(/\s+/g, "");
+    const binary = atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+
+  function encodeBase64Utf8(str) {
+    const bytes = new TextEncoder().encode(str);
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function getWeekKeys() {
+    if (!state.data || !state.data.weeks) return [];
+    return Object.keys(state.data.weeks);
+  }
+
+  function formatWeekLabel(key) {
+    if (!key) return "";
+    if (key === "both") return "Les deux semaines";
+    if (key.toLowerCase() === "sans") return "Semaine sans";
+    return `Semaine ${capitalize(key)}`;
+  }
+
+  function formatAudienceBadge(audience) {
+    if (!audience || audience === "both") return "Les deux";
+    if (audience.toLowerCase() === "sans") return "Sans";
+    return capitalize(audience);
+  }
+
+  function normalizeText(str) {
+    return String(str || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+  }
+
+  function showToast(message, type = "") {
+    const container = $("toast-container");
+    const el = document.createElement("div");
+    el.className = `toast ${type ? `toast--${type}` : ""}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transform = "translateY(6px)";
+      el.style.transition = "opacity 200ms ease, transform 200ms ease";
+      setTimeout(() => el.remove(), 220);
+    }, 3000);
+  }
+
+  function normalizeData(raw) {
+    const data = raw && typeof raw === "object" ? raw : {};
+    if (!Array.isArray(data.dishes)) data.dishes = [];
+    if (!data.weeks || typeof data.weeks !== "object") {
+      data.weeks = { semaine_a: {}, semaine_b: {} };
+    }
+    if (!data.shoppingScope) data.shoppingScope = "both";
+    if (!Array.isArray(data.extraShopping)) data.extraShopping = [];
+    if (!data.checkedShopping || typeof data.checkedShopping !== "object") {
+      data.checkedShopping = {};
+    }
+    if (!Array.isArray(data.archives)) data.archives = [];
+    if (!data.fileUpdatedAt) data.fileUpdatedAt = Date.now();
+
+    for (const wk of Object.keys(data.weeks)) {
+      if (!data.weeks[wk] || typeof data.weeks[wk] !== "object") {
+        data.weeks[wk] = {};
+      }
+      for (const slot of ALL_SLOTS) {
+        if (!data.weeks[wk][slot.key]) {
+          data.weeks[wk][slot.key] = { type: "empty" };
+        }
+      }
+    }
+    return data;
+  }
+
+  // ==================== PERSISTANCE LOCALE & GITHUB ====================
+  function loadSavedConfig() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_CFG) || "null");
+      if (saved && typeof saved === "object") {
+        state.cfg = {
+          owner: saved.owner || detectDefaultOwner(),
+          repo: saved.repo || "carnet-repas-data",
+          branch: saved.branch || "main",
+          path: saved.path || "carnet-repas.json",
+          token: saved.token || "",
+        };
+      } else {
+        state.cfg.owner = detectDefaultOwner();
+      }
+    } catch {
+      state.cfg.owner = detectDefaultOwner();
+    }
+
+    try {
+      const prefs = JSON.parse(localStorage.getItem(STORAGE_KEY_PREFS) || "null");
+      if (prefs && typeof prefs === "object") {
+        state.prefs.autosave = prefs.autosave !== false;
+        state.prefs.hideChecked = Boolean(prefs.hideChecked);
+      }
+    } catch {
+      // keep defaults
+    }
+  }
+
+  function saveConfig() {
+    localStorage.setItem(STORAGE_KEY_CFG, JSON.stringify(state.cfg));
+  }
+
+  function savePrefs() {
+    localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify(state.prefs));
+  }
+
+  function clearSavedConfig() {
+    localStorage.removeItem(STORAGE_KEY_CFG);
+    state.cfg.token = "";
+    state.sha = null;
+    state.mode = "none";
+  }
+
+  function githubHeaders(token) {
+    return {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+  }
+
+  async function fetchFromGitHub(cfg) {
+    const owner = encodeURIComponent(cfg.owner.trim());
+    const repo = encodeURIComponent(cfg.repo.trim());
+    const path = cfg.path
+      .trim()
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    const branch = encodeURIComponent(cfg.branch.trim() || "main");
+    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}&_t=${Date.now()}`;
+
+    const res = await fetch(url, {
+      method: "GET",
+      headers: githubHeaders(cfg.token.trim()),
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error("Jeton invalide ou expiré (401). Vérifiez que vous avez bien copié le jeton en entier.");
+      }
+      if (res.status === 403) {
+        throw new Error("Accès refusé (403). Vérifiez que le jeton a bien accès à « carnet-repas-data » avec Contents : Read and write.");
+      }
+      if (res.status === 404) {
+        throw new Error("Dépôt ou fichier introuvable (404). Vérifiez le nom du compte, du dépôt privé et du fichier JSON.");
+      }
+      throw new Error(`Erreur GitHub (${res.status}) lors du chargement.`);
+    }
+
+    const payload = await res.json();
+    if (!payload.content) {
+      throw new Error("Le fichier récupéré depuis GitHub est vide ou illisible.");
+    }
+    const text = decodeBase64Utf8(payload.content);
+    const parsed = JSON.parse(text);
+    return { data: normalizeData(parsed), sha: payload.sha };
+  }
+
+  async function pushToGitHub({ force = false } = {}) {
+    if (state.mode !== "github" || !state.data) return;
+    if (state.saving) return;
+
+    state.saving = true;
+    updateSyncStatus("saving", "Sauvegarde…");
+
+    try {
+      const cfg = state.cfg;
+      const owner = encodeURIComponent(cfg.owner.trim());
+      const repo = encodeURIComponent(cfg.repo.trim());
+      const path = cfg.path
+        .trim()
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/");
+      const branch = cfg.branch.trim() || "main";
+
+      let targetSha = state.sha;
+      if (force) {
+        const latest = await fetchFromGitHub(cfg);
+        targetSha = latest.sha;
+      }
+
+      state.data.fileUpdatedAt = Date.now();
+      const jsonString = JSON.stringify(state.data, null, 2) + "\n";
+
+      const url = `https://api.github.com/repos/${owner}/${repo}/contents/${path}`;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: {
+          ...githubHeaders(cfg.token.trim()),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: `Mise à jour Carnet Repas (${new Date().toLocaleString("fr-FR")})`,
+          content: encodeBase64Utf8(jsonString),
+          sha: targetSha,
+          branch,
+        }),
+      });
+
+      if (res.status === 409) {
+        $("conflict-banner").hidden = false;
+        updateSyncStatus("error", "Conflit détecté");
+        showToast("Le fichier a été modifié sur un autre appareil.", "error");
+        return;
+      }
+
+      if (!res.ok) {
+        if (res.status === 403 || res.status === 401) {
+          throw new Error("Permission d'écriture refusée. Vérifiez que Contents est bien en Read and write.");
+        }
+        throw new Error(`Erreur GitHub (${res.status}) lors de l'enregistrement.`);
+      }
+
+      const result = await res.json();
+      state.sha = result.content.sha;
+      state.dirty = false;
+      $("conflict-banner").hidden = true;
+      updateSyncStatus("ok", "Synchronisé");
+    } catch (err) {
+      updateSyncStatus("error", "Erreur synchro");
+      showToast(err.message || "Impossible d'enregistrer sur GitHub.", "error");
+    } finally {
+      state.saving = false;
+    }
+  }
+
+  function markDirty() {
+    state.dirty = true;
+    state.data.fileUpdatedAt = Date.now();
+    if (state.mode === "github") {
+      updateSyncStatus("dirty", "Modifications…");
+      if (state.prefs.autosave) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = setTimeout(() => {
+          pushToGitHub();
+        }, 1200);
+      }
+    } else {
+      updateSyncStatus("local", "Mode local (non enregistré)");
+    }
+  }
+
+  function updateSyncStatus(kind, label) {
+    const pill = $("sync-status");
+    const text = $("sync-status-text");
+    pill.className = `sync-pill sync-pill--${kind}`;
+    text.textContent = label;
+  }
+
+  // ==================== RENDU GLOBAL ====================
+  function openApp() {
+    $("auth-screen").hidden = true;
+    $("app-shell").hidden = false;
+    const keys = getWeekKeys();
+    if (!state.activeWeek || !keys.includes(state.activeWeek)) {
+      state.activeWeek = keys[0] || null;
+    }
+    $("toggle-hide-checked").checked = state.prefs.hideChecked;
+    $("toggle-autosave").checked = state.prefs.autosave;
+    renderAll();
+  }
+
+  function renderAll() {
+    if (!state.data) return;
+    renderNavBadges();
+    renderPlanning();
+    renderRecipes();
+    renderShopping();
+    renderArchives();
+  }
+
+  function renderNavBadges() {
+    $("nav-recipes-count").textContent = String(state.data.dishes.length);
+    const items = computeShoppingItems();
+    const unchecked = items.filter((item) => !state.data.checkedShopping[item.key]).length;
+    $("nav-shopping-count").textContent = String(unchecked);
+  }
+
+  function switchView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll(".view").forEach((sec) => {
+      const active = sec.id === `view-${viewName}`;
+      sec.hidden = !active;
+      sec.classList.toggle("is-active", active);
+    });
+    document.querySelectorAll("[data-view]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.view === viewName);
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function getDishById(id) {
+    return state.data.dishes.find((d) => d.id === id) || null;
+  }
+
+  // ==================== VUE 1 : PLANNING ====================
+  function renderPlanning() {
+    const weekKeys = getWeekKeys();
+    const switcher = $("week-switcher");
+    switcher.innerHTML = weekKeys
+      .map(
+        (wk) => `
+      <button type="button" class="seg-btn ${wk === state.activeWeek ? "is-active" : ""}" role="tab" aria-selected="${wk === state.activeWeek}" data-week="${escapeHtml(wk)}">
+        ${escapeHtml(formatWeekLabel(wk))}
+      </button>`
+      )
+      .join("");
+
+    const weekData = state.data.weeks[state.activeWeek] || {};
+    let plannedCount = 0;
+    let outCount = 0;
+    let emptyCount = 0;
+
+    ALL_SLOTS.forEach(({ key }) => {
+      const slot = weekData[key] || { type: "empty" };
+      if (slot.type === "dish" && slot.dishId) plannedCount += 1;
+      else if (slot.type === "out") outCount += 1;
+      else emptyCount += 1;
+    });
+
+    $("week-summary").innerHTML = `
+      <span class="summary-chip">${plannedCount} repas prévus</span>
+      <span>${outCount} extérieurs · ${emptyCount} libres</span>
+    `;
+
+    const grid = $("planning-grid");
+    grid.innerHTML = DAY_GROUPS.map((group) => {
+      const slotsHtml = group.slots
+        .map(({ key, period }) => {
+          const slot = weekData[key] || { type: "empty" };
+          let bodyHtml = "";
+          let rightMeta = "";
+
+          if (slot.type === "dish" && slot.dishId) {
+            const dish = getDishById(slot.dishId);
+            if (dish) {
+              rightMeta = dish.time ? `<span class="slot-time">${escapeHtml(dish.time)} min</span>` : "";
+              const tagsHtml = (dish.tags || [])
+                .slice(0, 3)
+                .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+                .join("");
+              bodyHtml = `
+                <div class="slot-dish-name">${escapeHtml(dish.name)}</div>
+                ${slot.note ? `<div class="slot-note">Note : ${escapeHtml(slot.note)}</div>` : ""}
+                ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
+              `;
+            } else {
+              bodyHtml = `<div class="slot-state-empty">Plat supprimé — choisir un autre plat</div>`;
+            }
+          } else if (slot.type === "out") {
+            bodyHtml = `
+              <div class="slot-state-out">À l'extérieur / pas de cuisine</div>
+              ${slot.note ? `<div class="slot-note">${escapeHtml(slot.note)}</div>` : ""}
+            `;
+          } else {
+            bodyHtml = `<div class="slot-state-empty">+ Choisir un repas</div>`;
+          }
+
+          return `
+            <button type="button" class="slot-row" data-slot-key="${escapeHtml(key)}">
+              <div class="slot-row-top">
+                <span class="slot-period">${escapeHtml(period)}</span>
+                ${rightMeta}
+              </div>
+              ${bodyHtml}
+            </button>
+          `;
+        })
+        .join("");
+
+      return `
+        <article class="day-card">
+          <div class="day-card-header">
+            <span class="day-name">${escapeHtml(group.label)}</span>
+            <span class="day-sub">${escapeHtml(group.sub)}</span>
+          </div>
+          <div class="day-slots">${slotsHtml}</div>
+        </article>
+      `;
+    }).join("");
+  }
+
+  function openSlotModal(weekKey, slotKey) {
+    state.slotModalContext = { weekKey, slotKey };
+    const slotInfo = ALL_SLOTS.find((s) => s.key === slotKey);
+    const current = (state.data.weeks[weekKey] && state.data.weeks[weekKey][slotKey]) || { type: "empty" };
+
+    $("modal-slot-title").textContent = slotInfo ? slotInfo.label : slotKey;
+    $("modal-slot-subtitle").textContent = formatWeekLabel(weekKey);
+    $("slot-note-input").value = current.note || "";
+    $("slot-dish-search").value = "";
+    $("slot-match-week").checked = true;
+
+    renderSlotDishOptions();
+    $("modal-slot").hidden = false;
+    $("slot-dish-search").focus();
+  }
+
+  function renderSlotDishOptions() {
+    if (!state.slotModalContext) return;
+    const { weekKey, slotKey } = state.slotModalContext;
+    const current = (state.data.weeks[weekKey] && state.data.weeks[weekKey][slotKey]) || { type: "empty" };
+    const q = normalizeText($("slot-dish-search").value);
+    const matchWeek = $("slot-match-week").checked;
+
+    const dishes = state.data.dishes.filter((dish) => {
+      if (matchWeek && dish.audience && dish.audience !== "both" && dish.audience !== weekKey) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = normalizeText(
+        `${dish.name} ${(dish.tags || []).join(" ")} ${dish.notes || ""} ${(dish.ingredients || [])
+          .map((i) => i.name)
+          .join(" ")}`
+      );
+      return hay.includes(q);
+    });
+
+    const listEl = $("slot-dish-list");
+    if (!dishes.length) {
+      listEl.innerHTML = `<div class="empty-state"><p>Aucun plat ne correspond à ce filtre. Décochez « Adaptés à cette semaine » ou créez un nouveau plat.</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = dishes
+      .map((dish) => {
+        const selected = current.type === "dish" && current.dishId === dish.id;
+        const originLabel = dish.origin === "idee" ? "Idée" : "Mon plat";
+        return `
+          <button type="button" class="slot-dish-option ${selected ? "is-selected" : ""}" data-pick-dish="${escapeHtml(dish.id)}">
+            <div>
+              <div class="slot-dish-option-title">${escapeHtml(dish.name)}</div>
+              <div class="slot-dish-option-meta">
+                ${escapeHtml(originLabel)} · ${escapeHtml(formatAudienceBadge(dish.audience))}${dish.time ? ` · ${escapeHtml(dish.time)} min` : ""}
+              </div>
+            </div>
+            <span class="badge ${dish.origin === "idee" ? "badge--idee" : "badge--perso"}">
+              ${selected ? "Sélectionné" : "Choisir"}
+            </span>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  function setSlotValue(weekKey, slotKey, newSlot) {
+    if (!state.data.weeks[weekKey]) state.data.weeks[weekKey] = {};
+    const prev = state.data.weeks[weekKey][slotKey];
+
+    // Met à jour les compteurs si un plat change
+    if (prev && prev.type === "dish" && prev.dishId && prev.dishId !== newSlot.dishId) {
+      const oldDish = getDishById(prev.dishId);
+      if (oldDish && oldDish.counts && typeof oldDish.counts[weekKey] === "number" && oldDish.counts[weekKey] > 0) {
+        oldDish.counts[weekKey] -= 1;
+      }
+    }
+    if (newSlot.type === "dish" && newSlot.dishId && (!prev || prev.dishId !== newSlot.dishId)) {
+      const dish = getDishById(newSlot.dishId);
+      if (dish) {
+        if (!dish.counts || typeof dish.counts !== "object") dish.counts = {};
+        dish.counts[weekKey] = (dish.counts[weekKey] || 0) + 1;
+      }
+    }
+
+    state.data.weeks[weekKey][slotKey] = newSlot;
+    markDirty();
+    renderAll();
+  }
+
+  // ==================== VUE 2 : RECETTES ====================
+  function renderRecipes() {
+    const weekKeys = getWeekKeys();
+    const audienceSelect = $("audience-filter");
+    const prevVal = state.recipeFilters.audience;
+    audienceSelect.innerHTML = `
+      <option value="all">Toutes les semaines</option>
+      <option value="both">Les deux semaines</option>
+      ${weekKeys.map((wk) => `<option value="${escapeHtml(wk)}">${escapeHtml(formatWeekLabel(wk))}</option>`).join("")}
+    `;
+    audienceSelect.value = prevVal;
+
+    // Collecte des tags
+    const tagSet = new Set();
+    state.data.dishes.forEach((d) => (d.tags || []).forEach((t) => tagSet.add(t)));
+    const allTags = Array.from(tagSet).sort((a, b) => a.localeCompare(b, "fr"));
+
+    $("tags-filter-bar").innerHTML = allTags.length
+      ? `<button type="button" class="tag-filter-btn ${!state.recipeFilters.tag ? "is-active" : ""}" data-tag="">Toutes les étiquettes</button>` +
+        allTags
+          .map(
+            (tag) => `
+          <button type="button" class="tag-filter-btn ${state.recipeFilters.tag === tag ? "is-active" : ""}" data-tag="${escapeHtml(tag)}">
+            #${escapeHtml(tag)}
+          </button>`
+          )
+          .join("")
+      : "";
+
+    const q = normalizeText(state.recipeFilters.search);
+    const filtered = state.data.dishes.filter((dish) => {
+      if (state.recipeFilters.origin !== "all" && dish.origin !== state.recipeFilters.origin) {
+        return false;
+      }
+      if (state.recipeFilters.audience !== "all") {
+        if (state.recipeFilters.audience === "both") {
+          if (dish.audience !== "both") return false;
+        } else if (dish.audience !== state.recipeFilters.audience && dish.audience !== "both") {
+          return false;
+        }
+      }
+      if (state.recipeFilters.tag && !(dish.tags || []).includes(state.recipeFilters.tag)) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = normalizeText(
+        `${dish.name} ${dish.notes || ""} ${(dish.tags || []).join(" ")} ${(dish.ingredients || [])
+          .map((i) => i.name)
+          .join(" ")}`
+      );
+      return hay.includes(q);
+    });
+
+    const grid = $("recipes-grid");
+    if (!filtered.length) {
+      grid.innerHTML = `
+        <div class="empty-state field--span2">
+          <h3>Aucune recette trouvée</h3>
+          <p>Essayez d'élargir vos filtres ou ajoutez un nouveau plat à votre carnet.</p>
+        </div>
+      `;
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((dish) => {
+        const isIdea = dish.origin === "idee";
+        const ingNames = (dish.ingredients || []).map((i) => i.name).filter(Boolean);
+        const ingPreview = ingNames.length
+          ? `<strong>Ingrédients (${ingNames.length}) :</strong> ${escapeHtml(ingNames.slice(0, 5).join(", "))}${ingNames.length > 5 ? "…" : ""}`
+          : `<span>Aucun ingrédient listé</span>`;
+
+        const totalCount = Object.values(dish.counts || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+        const tagsHtml = (dish.tags || [])
+          .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
+          .join("");
+
+        return `
+          <article class="recipe-card">
+            <div class="recipe-card-body">
+              <div class="recipe-card-top">
+                <div class="recipe-badges">
+                  <span class="badge ${isIdea ? "badge--idee" : "badge--perso"}">${isIdea ? "Idée" : "Mon plat"}</span>
+                  <span class="badge badge--audience">${escapeHtml(formatAudienceBadge(dish.audience))}</span>
+                </div>
+                ${dish.time ? `<span class="recipe-time">${escapeHtml(dish.time)} min</span>` : ""}
+              </div>
+
+              <h2 class="recipe-title">${escapeHtml(dish.name)}</h2>
+              ${dish.notes ? `<p class="recipe-notes">${escapeHtml(dish.notes)}</p>` : ""}
+              ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
+              <div class="recipe-ingredients-preview">${ingPreview}</div>
+            </div>
+
+            <div class="recipe-card-footer">
+              <span class="recipe-counts">${totalCount > 0 ? `Fait ${totalCount}×` : "Pas encore compté"}</span>
+              <div class="recipe-card-actions">
+                <button type="button" class="btn btn--soft btn--sm" data-assign-dish="${escapeHtml(dish.id)}">Planifier</button>
+                <button type="button" class="btn btn--ghost btn--sm" data-edit-dish="${escapeHtml(dish.id)}">Modifier</button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  function populateDishAudienceSelect(selectEl, selectedValue = "both") {
+    const weekKeys = getWeekKeys();
+    selectEl.innerHTML = `
+      <option value="both">Les deux semaines</option>
+      ${weekKeys.map((wk) => `<option value="${escapeHtml(wk)}">${escapeHtml(formatWeekLabel(wk))}</option>`).join("")}
+    `;
+    selectEl.value = selectedValue || "both";
+  }
+
+  function createIngredientRow(ing = { name: "", qty: "", aisle: "Fruits & légumes" }) {
+    const row = document.createElement("div");
+    row.className = "ingredient-row";
+    const aisles = Array.from(new Set([...DEFAULT_AISLES, ...(ing.aisle ? [ing.aisle] : [])]));
+    row.innerHTML = `
+      <input type="text" class="ing-name" placeholder="Ingrédient" value="${escapeHtml(ing.name || "")}" required />
+      <input type="text" class="ing-qty" placeholder="Quantité" value="${escapeHtml(ing.qty || "")}" />
+      <select class="ing-aisle">
+        ${aisles.map((a) => `<option value="${escapeHtml(a)}" ${a === ing.aisle ? "selected" : ""}>${escapeHtml(a)}</option>`).join("")}
+      </select>
+      <button type="button" class="icon-btn ing-remove" aria-label="Retirer cet ingrédient">✕</button>
+    `;
+    row.querySelector(".ing-remove").addEventListener("click", () => row.remove());
+    return row;
+  }
+
+  function openDishModal(dishId = null) {
+    const dish = dishId ? getDishById(dishId) : null;
+    $("modal-dish-title").textContent = dish ? "Modifier le plat" : "Nouveau plat";
+    $("dish-id").value = dish ? dish.id : "";
+    $("dish-name").value = dish ? dish.name : "";
+    $("dish-origin").value = dish ? dish.origin || "perso" : "perso";
+    populateDishAudienceSelect($("dish-audience"), dish ? dish.audience : "both");
+    $("dish-time").value = dish && typeof dish.time === "number" ? dish.time : 25;
+    $("dish-tags").value = dish && Array.isArray(dish.tags) ? dish.tags.join(", ") : "";
+    $("dish-notes").value = dish ? dish.notes || "" : "";
+    $("btn-delete-dish").hidden = !dish;
+
+    const list = $("dish-ingredients-list");
+    list.innerHTML = "";
+    const ingredients = dish && Array.isArray(dish.ingredients) && dish.ingredients.length ? dish.ingredients : [];
+    if (ingredients.length) {
+      ingredients.forEach((ing) => list.appendChild(createIngredientRow(ing)));
+    } else {
+      list.appendChild(createIngredientRow());
+    }
+
+    $("modal-dish").hidden = false;
+    $("dish-name").focus();
+  }
+
+  function openAssignModal(dishId) {
+    const dish = getDishById(dishId);
+    if (!dish) return;
+    $("assign-dish-id").value = dish.id;
+    $("modal-assign-dish-name").textContent = dish.name;
+
+    const weekKeys = getWeekKeys();
+    const weekSelect = $("assign-week");
+    weekSelect.innerHTML = weekKeys
+      .map((wk) => `<option value="${escapeHtml(wk)}">${escapeHtml(formatWeekLabel(wk))}</option>`)
+      .join("");
+    if (dish.audience && weekKeys.includes(dish.audience)) {
+      weekSelect.value = dish.audience;
+    } else if (state.activeWeek) {
+      weekSelect.value = state.activeWeek;
+    }
+
+    const slotSelect = $("assign-slot");
+    slotSelect.innerHTML = ALL_SLOTS.map(
+      (s) => `<option value="${escapeHtml(s.key)}">${escapeHtml(s.label)}</option>`
+    ).join("");
+    $("assign-note").value = "";
+
+    $("modal-assign").hidden = false;
+  }
+
+  // ==================== VUE 3 : COURSES ====================
+  function combineQuantities(list) {
+    const cleaned = list.map((q) => String(q || "").trim()).filter(Boolean);
+    if (!cleaned.length) return "";
+    if (cleaned.length === 1) return cleaned[0];
+
+    // Tente d'additionner si toutes les quantités partagent la même unité (ex: "400 g" + "600 g" -> "1000 g")
+    const parsed = cleaned.map((q) => {
+      const m = q.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/);
+      if (!m) return null;
+      return { value: parseFloat(m[1].replace(",", ".")), unit: m[2].trim().toLowerCase(), rawUnit: m[2].trim() };
+    });
+
+    if (parsed.every((p) => p !== null) && new Set(parsed.map((p) => p.unit)).size === 1) {
+      const sum = parsed.reduce((acc, p) => acc + p.value, 0);
+      const formatted = Number.isInteger(sum) ? String(sum) : sum.toFixed(1).replace(".", ",");
+      return parsed[0].rawUnit ? `${formatted} ${parsed[0].rawUnit}` : formatted;
+    }
+
+    return cleaned.join(" + ");
+  }
+
+  function computeShoppingItems() {
+    const scope = state.data.shoppingScope || "both";
+    const weekKeys = scope === "both" ? getWeekKeys() : [scope].filter((k) => state.data.weeks[k]);
+
+    const map = new Map();
+
+    weekKeys.forEach((wk) => {
+      const week = state.data.weeks[wk] || {};
+      Object.values(week).forEach((slot) => {
+        if (!slot || slot.type !== "dish" || !slot.dishId) return;
+        const dish = getDishById(slot.dishId);
+        if (!dish || !Array.isArray(dish.ingredients)) return;
+
+        dish.ingredients.forEach((ing) => {
+          if (!ing || !ing.name) return;
+          const aisle = ing.aisle || "Autres";
+          const key = `${normalizeText(aisle)}::${normalizeText(ing.name)}`;
+          if (!map.has(key)) {
+            map.set(key, {
+              key,
+              name: ing.name.trim(),
+              aisle,
+              qtys: [],
+              sources: new Set(),
+              isExtra: false,
+            });
+          }
+          const entry = map.get(key);
+          if (ing.qty) entry.qtys.push(ing.qty);
+          entry.sources.add(dish.name);
+        });
+      });
+    });
+
+    const items = Array.from(map.values()).map((entry) => ({
+      key: entry.key,
+      name: entry.name,
+      aisle: entry.aisle,
+      qty: combineQuantities(entry.qtys),
+      sources: Array.from(entry.sources),
+      isExtra: false,
+    }));
+
+    // Ajoute les articles hors menu (extraShopping)
+    (state.data.extraShopping || []).forEach((extra, index) => {
+      const obj = typeof extra === "string" ? { id: `extra_${index}`, name: extra, qty: "", aisle: "Autres" } : extra;
+      if (!obj || !obj.name) return;
+      const key = obj.id || `extra::${normalizeText(obj.name)}::${index}`;
+      items.push({
+        key,
+        name: obj.name,
+        aisle: obj.aisle || "Autres",
+        qty: obj.qty || "",
+        sources: ["Ajout manuel"],
+        isExtra: true,
+        extraIndex: index,
+      });
+    });
+
+    return items;
+  }
+
+  function renderShopping() {
+    const weekKeys = getWeekKeys();
+    const scopeCtrl = $("shopping-scope-control");
+    const scopes = [
+      { key: "both", label: "Les deux semaines" },
+      ...weekKeys.map((wk) => ({ key: wk, label: formatWeekLabel(wk) })),
+    ];
+
+    scopeCtrl.innerHTML = scopes
+      .map(
+        (s) => `
+      <button type="button" class="seg-btn ${(state.data.shoppingScope || "both") === s.key ? "is-active" : ""}" data-scope="${escapeHtml(s.key)}">
+        ${escapeHtml(s.label)}
+      </button>`
+      )
+      .join("");
+
+    const allItems = computeShoppingItems();
+    const checkedCount = allItems.filter((i) => Boolean(state.data.checkedShopping[i.key])).length;
+    const totalCount = allItems.length;
+    const pct = totalCount ? Math.round((checkedCount / totalCount) * 100) : 0;
+
+    $("shopping-progress-label").textContent = `${checkedCount} / ${totalCount} articles cochés`;
+    $("shopping-progress-pct").textContent = `${pct} %`;
+    $("shopping-progress-fill").style.width = `${pct}%`;
+
+    const visibleItems = state.prefs.hideChecked
+      ? allItems.filter((i) => !state.data.checkedShopping[i.key])
+      : allItems;
+
+    const container = $("shopping-aisles");
+    if (!visibleItems.length) {
+      container.innerHTML = `
+        <div class="empty-state field--span2">
+          <h3>${totalCount ? "Toutes les courses sont cochées !" : "Liste de courses vide"}</h3>
+          <p>${
+            totalCount
+              ? "Décochez « Masquer les articles cochés » ou réinitialisez la liste pour vos prochaines courses."
+              : "Planifiez des plats dans votre semaine ou ajoutez un article manuel ci-dessus."
+          }</p>
+        </div>
+      `;
+      return;
+    }
+
+    // Regroupement par rayon dans l'ordre naturel
+    const byAisle = new Map();
+    visibleItems.forEach((item) => {
+      if (!byAisle.has(item.aisle)) byAisle.set(item.aisle, []);
+      byAisle.get(item.aisle).push(item);
+    });
+
+    const sortedAisles = Array.from(byAisle.keys()).sort((a, b) => {
+      const ia = DEFAULT_AISLES.indexOf(a);
+      const ib = DEFAULT_AISLES.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b, "fr");
+    });
+
+    container.innerHTML = sortedAisles
+      .map((aisle) => {
+        const items = byAisle.get(aisle).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+        const rowsHtml = items
+          .map((item) => {
+            const checked = Boolean(state.data.checkedShopping[item.key]);
+            return `
+              <li class="shopping-item ${checked ? "is-checked" : ""}">
+                <input type="checkbox" data-check-item="${escapeHtml(item.key)}" ${checked ? "checked" : ""} />
+                <div class="shopping-item-content" data-toggle-item="${escapeHtml(item.key)}">
+                  <div class="shopping-item-line">
+                    <span class="shopping-item-name">${escapeHtml(item.name)}</span>
+                    ${item.qty ? `<span class="shopping-item-qty">${escapeHtml(item.qty)}</span>` : ""}
+                  </div>
+                  <div class="shopping-item-sources">${escapeHtml(item.sources.join(" · "))}</div>
+                </div>
+                ${
+                  item.isExtra
+                    ? `<button type="button" class="shopping-remove-extra" data-remove-extra="${item.extraIndex}" title="Supprimer">✕</button>`
+                    : ""
+                }
+              </li>
+            `;
+          })
+          .join("");
+
+        return `
+          <section class="aisle-card">
+            <div class="aisle-header">
+              <h2 class="aisle-title">${escapeHtml(aisle)}</h2>
+              <span class="aisle-count">${items.length}</span>
+            </div>
+            <ul class="shopping-items">${rowsHtml}</ul>
+          </section>
+        `;
+      })
+      .join("");
+  }
+
+  // ==================== VUE 4 : ARCHIVES ====================
+  function renderArchives() {
+    const list = $("archives-list");
+    const archives = state.data.archives || [];
+
+    if (!archives.length) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <h3>Aucune semaine archivée pour le moment</h3>
+          <p>Depuis l'onglet Planning, cliquez sur « Archiver cette semaine » pour conserver un historique de vos menus.</p>
+        </div>
+      `;
+      return;
+    }
+
+    list.innerHTML = archives
+      .map((arch, idx) => {
+        const dateLabel = arch.date ? new Date(arch.date).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "";
+        const meals = [];
+        const slotsObj = arch.slots || {};
+        ALL_SLOTS.forEach(({ key, label }) => {
+          const s = slotsObj[key];
+          if (s && s.type === "dish" && s.dishId) {
+            const dish = getDishById(s.dishId);
+            meals.push(`${label} : ${dish ? dish.name : s.dishName || s.dishId}`);
+          }
+        });
+
+        return `
+          <article class="archive-card">
+            <div class="archive-card-top">
+              <div>
+                <h2 class="archive-title">${escapeHtml(arch.label || formatWeekLabel(arch.weekKey || ""))}</h2>
+                <div class="archive-meta">${escapeHtml(dateLabel)} · ${meals.length} repas</div>
+              </div>
+              <div class="recipe-card-actions">
+                <button type="button" class="btn btn--soft btn--sm" data-restore-archive="${idx}">Restaurer</button>
+                <button type="button" class="btn btn--danger-ghost btn--sm" data-delete-archive="${idx}">Supprimer</button>
+              </div>
+            </div>
+            <div class="archive-meals">
+              ${meals.length ? meals.map((m) => `<span class="tag">${escapeHtml(m)}</span>`).join("") : `<span class="archive-meta">Aucun plat enregistré</span>`}
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  // ==================== EXPORT / IMPORT LOCAL ====================
+  function downloadBackupJson() {
+    if (!state.data) return;
+    const blob = new Blob([JSON.stringify(state.data, null, 2) + "\n"], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `carnet-repas-${stamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Copie locale téléchargée.", "ok");
+  }
+
+  function handleLocalFileImport(file, { keepGitHubMode = false } = {}) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ""));
+        state.data = normalizeData(parsed);
+        if (!keepGitHubMode) {
+          state.mode = "local";
+          updateSyncStatus("local", "Mode local");
+          openApp();
+        } else {
+          markDirty();
+          renderAll();
+        }
+        showToast("Fichier JSON chargé avec succès.", "ok");
+      } catch {
+        showToast("Le fichier sélectionné n'est pas un JSON valide.", "error");
+      }
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
+  // ==================== CONNEXION & ÉVÉNEMENTS ====================
+  function fillAuthForm() {
+    $("input-owner").value = state.cfg.owner || "";
+    $("input-repo").value = state.cfg.repo || "carnet-repas-data";
+    $("input-branch").value = state.cfg.branch || "main";
+    $("input-path").value = state.cfg.path || "carnet-repas.json";
+    $("input-token").value = state.cfg.token || "";
+    if (!state.cfg.owner) {
+      $("auth-advanced").open = true;
+    }
+  }
+
+  function openSettingsModal() {
+    const box = $("settings-connection-info");
+    if (state.mode === "github") {
+      const updated = state.data.fileUpdatedAt
+        ? new Date(state.data.fileUpdatedAt).toLocaleString("fr-FR")
+        : "—";
+      box.innerHTML = `
+        <div><strong>Mode :</strong> Synchronisé avec GitHub privé</div>
+        <div><strong>Dépôt :</strong> <code>${escapeHtml(state.cfg.owner)}/${escapeHtml(state.cfg.repo)}</code> (${escapeHtml(state.cfg.branch)})</div>
+        <div><strong>Fichier :</strong> <code>${escapeHtml(state.cfg.path)}</code></div>
+        <div><strong>Dernière mise à jour :</strong> ${escapeHtml(updated)}</div>
+      `;
+    } else {
+      box.innerHTML = `
+        <div><strong>Mode :</strong> Fichier local (hors-ligne)</div>
+        <div>Connectez votre jeton GitHub pour synchroniser entre tous vos appareils.</div>
+      `;
+    }
+    $("modal-settings").hidden = false;
+  }
+
+  function closeAllModals() {
+    document.querySelectorAll(".modal-backdrop").forEach((m) => (m.hidden = true));
+  }
+
+  function bindEvents() {
+    // Afficher / masquer le jeton
+    $("toggle-token-visibility").addEventListener("click", () => {
+      const input = $("input-token");
+      input.type = input.type === "password" ? "text" : "password";
+    });
+
+    // Formulaire de connexion GitHub
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("auth-error");
+      errBox.hidden = true;
+
+      const cfg = {
+        owner: $("input-owner").value.trim(),
+        repo: $("input-repo").value.trim() || "carnet-repas-data",
+        branch: $("input-branch").value.trim() || "main",
+        path: $("input-path").value.trim() || "carnet-repas.json",
+        token: $("input-token").value.trim(),
+      };
+
+      if (!cfg.owner) {
+        $("auth-advanced").open = true;
+        errBox.textContent = "Indiquez votre nom de compte GitHub dans les paramètres du dépôt.";
+        errBox.hidden = false;
+        return;
+      }
+      if (!cfg.token) {
+        errBox.textContent = "Veuillez coller votre jeton d'accès GitHub (github_pat_...).";
+        errBox.hidden = false;
+        return;
+      }
+
+      const btn = $("btn-connect");
+      btn.disabled = true;
+      btn.querySelector("span").textContent = "Connexion en cours…";
+
+      try {
+        const { data, sha } = await fetchFromGitHub(cfg);
+        state.cfg = cfg;
+        state.data = data;
+        state.sha = sha;
+        state.mode = "github";
+        state.dirty = false;
+        saveConfig();
+        updateSyncStatus("ok", "Synchronisé");
+        openApp();
+        showToast("Carnet chargé depuis votre dépôt privé.", "ok");
+      } catch (err) {
+        errBox.textContent = err.message || "Impossible de se connecter à GitHub.";
+        errBox.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.querySelector("span").textContent = "Ouvrir mon carnet";
+      }
+    });
+
+    // Import fichier local depuis l'écran d'accueil
+    $("local-file-input").addEventListener("change", (e) => {
+      handleLocalFileImport(e.target.files[0], { keepGitHubMode: false });
+      e.target.value = "";
+    });
+
+    // Navigation entre vues
+    document.querySelectorAll("[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    // Actions topbar
+    $("btn-sync-now").addEventListener("click", () => {
+      if (state.mode === "github") {
+        clearTimeout(state.saveTimer);
+        pushToGitHub();
+      } else {
+        downloadBackupJson();
+      }
+    });
+
+    $("btn-refresh").addEventListener("click", async () => {
+      if (state.mode !== "github") return;
+      if (state.dirty && !confirm("Des modifications locales ne sont pas encore enregistrées. Recharger quand même depuis GitHub ?")) {
+        return;
+      }
+      try {
+        updateSyncStatus("saving", "Actualisation…");
+        const { data, sha } = await fetchFromGitHub(state.cfg);
+        state.data = data;
+        state.sha = sha;
+        state.dirty = false;
+        $("conflict-banner").hidden = true;
+        updateSyncStatus("ok", "Synchronisé");
+        renderAll();
+        showToast("Données actualisées depuis GitHub.", "ok");
+      } catch (err) {
+        updateSyncStatus("error", "Erreur");
+        showToast(err.message, "error");
+      }
+    });
+
+    $("btn-settings").addEventListener("click", openSettingsModal);
+
+    // Conflits
+    $("btn-conflict-reload").addEventListener("click", async () => {
+      try {
+        const { data, sha } = await fetchFromGitHub(state.cfg);
+        state.data = data;
+        state.sha = sha;
+        state.dirty = false;
+        $("conflict-banner").hidden = true;
+        updateSyncStatus("ok", "Synchronisé");
+        renderAll();
+        showToast("Version GitHub rechargée.", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+
+    $("btn-conflict-force").addEventListener("click", () => {
+      pushToGitHub({ force: true });
+    });
+
+    // Planning : switcher de semaine
+    $("week-switcher").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-week]");
+      if (!btn) return;
+      state.activeWeek = btn.dataset.week;
+      renderPlanning();
+    });
+
+    // Planning : clic sur un créneau
+    $("planning-grid").addEventListener("click", (e) => {
+      const row = e.target.closest("[data-slot-key]");
+      if (!row) return;
+      openSlotModal(state.activeWeek, row.dataset.slotKey);
+    });
+
+    // Planning : archiver / réinitialiser
+    $("btn-archive-week").addEventListener("click", () => {
+      const wk = state.activeWeek;
+      if (!wk) return;
+      const defaultLabel = `${formatWeekLabel(wk)} — ${new Date().toLocaleDateString("fr-FR")}`;
+      const label = prompt("Nom de l'archive :", defaultLabel);
+      if (label === null) return;
+
+      const slotsClone = JSON.parse(JSON.stringify(state.data.weeks[wk] || {}));
+      Object.values(slotsClone).forEach((s) => {
+        if (s && s.type === "dish" && s.dishId) {
+          const d = getDishById(s.dishId);
+          if (d) s.dishName = d.name;
+        }
+      });
+
+      state.data.archives.unshift({
+        id: `arch_${Date.now()}`,
+        date: new Date().toISOString(),
+        label: label.trim() || defaultLabel,
+        weekKey: wk,
+        slots: slotsClone,
+      });
+      markDirty();
+      renderArchives();
+      showToast("Semaine ajoutée aux archives.", "ok");
+    });
+
+    $("btn-clear-week").addEventListener("click", () => {
+      const wk = state.activeWeek;
+      if (!wk) return;
+      if (!confirm(`Réinitialiser tous les créneaux de « ${formatWeekLabel(wk)} » à vide ?`)) return;
+      ALL_SLOTS.forEach(({ key }) => {
+        state.data.weeks[wk][key] = { type: "empty" };
+      });
+      markDirty();
+      renderAll();
+      showToast("Semaine réinitialisée.");
+    });
+
+    // Modale Slot
+    $("slot-set-out").addEventListener("click", () => {
+      if (!state.slotModalContext) return;
+      const note = $("slot-note-input").value.trim();
+      const value = note ? { type: "out", note } : { type: "out" };
+      setSlotValue(state.slotModalContext.weekKey, state.slotModalContext.slotKey, value);
+      $("modal-slot").hidden = true;
+    });
+
+    $("slot-set-empty").addEventListener("click", () => {
+      if (!state.slotModalContext) return;
+      setSlotValue(state.slotModalContext.weekKey, state.slotModalContext.slotKey, { type: "empty" });
+      $("modal-slot").hidden = true;
+    });
+
+    $("slot-dish-search").addEventListener("input", renderSlotDishOptions);
+    $("slot-match-week").addEventListener("change", renderSlotDishOptions);
+
+    $("slot-dish-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pick-dish]");
+      if (!btn || !state.slotModalContext) return;
+      const note = $("slot-note-input").value.trim();
+      const slotVal = { type: "dish", dishId: btn.dataset.pickDish };
+      if (note) slotVal.note = note;
+      setSlotValue(state.slotModalContext.weekKey, state.slotModalContext.slotKey, slotVal);
+      $("modal-slot").hidden = true;
+    });
+
+    // Recettes : filtres
+    $("recipes-search").addEventListener("input", (e) => {
+      state.recipeFilters.search = e.target.value;
+      renderRecipes();
+    });
+
+    $("origin-filter").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-origin]");
+      if (!btn) return;
+      state.recipeFilters.origin = btn.dataset.origin;
+      $("origin-filter")
+        .querySelectorAll(".seg-btn")
+        .forEach((b) => b.classList.toggle("is-active", b === btn));
+      renderRecipes();
+    });
+
+    $("audience-filter").addEventListener("change", (e) => {
+      state.recipeFilters.audience = e.target.value;
+      renderRecipes();
+    });
+
+    $("tags-filter-bar").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-tag]");
+      if (!btn) return;
+      state.recipeFilters.tag = btn.dataset.tag;
+      renderRecipes();
+    });
+
+    $("btn-new-dish").addEventListener("click", () => openDishModal(null));
+
+    $("recipes-grid").addEventListener("click", (e) => {
+      const editBtn = e.target.closest("[data-edit-dish]");
+      if (editBtn) {
+        openDishModal(editBtn.dataset.editDish);
+        return;
+      }
+      const assignBtn = e.target.closest("[data-assign-dish]");
+      if (assignBtn) {
+        openAssignModal(assignBtn.dataset.assignDish);
+      }
+    });
+
+    // Modale Recette (ajout / édition / suppression)
+    $("btn-add-ingredient-row").addEventListener("click", () => {
+      const row = createIngredientRow();
+      $("dish-ingredients-list").appendChild(row);
+      row.querySelector(".ing-name").focus();
+    });
+
+    $("dish-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const id = $("dish-id").value;
+      const name = $("dish-name").value.trim();
+      if (!name) return;
+
+      const origin = $("dish-origin").value;
+      const audience = $("dish-audience").value;
+      const time = Math.max(0, parseInt($("dish-time").value, 10) || 0);
+      const tags = $("dish-tags")
+        .value.split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const notes = $("dish-notes").value.trim();
+
+      const ingredients = [];
+      $("dish-ingredients-list")
+        .querySelectorAll(".ingredient-row")
+        .forEach((row) => {
+          const ingName = row.querySelector(".ing-name").value.trim();
+          if (!ingName) return;
+          ingredients.push({
+            name: ingName,
+            qty: row.querySelector(".ing-qty").value.trim(),
+            aisle: row.querySelector(".ing-aisle").value,
+          });
+        });
+
+      if (id) {
+        const existing = getDishById(id);
+        if (existing) {
+          existing.name = name;
+          existing.origin = origin;
+          existing.audience = audience;
+          existing.time = time;
+          existing.tags = tags;
+          existing.notes = notes;
+          existing.ingredients = ingredients;
+        }
+        showToast("Plat mis à jour.", "ok");
+      } else {
+        const weekCounts = {};
+        getWeekKeys().forEach((wk) => (weekCounts[wk] = 0));
+        const prefix = origin === "idee" ? "i_" : "d_";
+        const newDish = {
+          id: `${prefix}${Date.now().toString(36)}`,
+          name,
+          origin,
+          audience,
+          time,
+          imgKey: "",
+          tags,
+          notes,
+          counts: weekCounts,
+          ingredients,
+        };
+        state.data.dishes.unshift(newDish);
+        showToast("Nouveau plat ajouté au carnet.", "ok");
+      }
+
+      $("modal-dish").hidden = true;
+      markDirty();
+      renderAll();
+    });
+
+    $("btn-delete-dish").addEventListener("click", () => {
+      const id = $("dish-id").value;
+      const dish = getDishById(id);
+      if (!dish) return;
+      if (!confirm(`Supprimer définitivement « ${dish.name} » ?`)) return;
+
+      state.data.dishes = state.data.dishes.filter((d) => d.id !== id);
+      // Nettoie les créneaux qui pointaient dessus
+      getWeekKeys().forEach((wk) => {
+        Object.keys(state.data.weeks[wk]).forEach((sk) => {
+          const slot = state.data.weeks[wk][sk];
+          if (slot && slot.type === "dish" && slot.dishId === id) {
+            state.data.weeks[wk][sk] = { type: "empty" };
+          }
+        });
+      });
+
+      $("modal-dish").hidden = true;
+      markDirty();
+      renderAll();
+      showToast("Plat supprimé.");
+    });
+
+    // Modale Planifier depuis Recettes
+    $("assign-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const dishId = $("assign-dish-id").value;
+      const weekKey = $("assign-week").value;
+      const slotKey = $("assign-slot").value;
+      const note = $("assign-note").value.trim();
+
+      const slotVal = { type: "dish", dishId };
+      if (note) slotVal.note = note;
+      setSlotValue(weekKey, slotKey, slotVal);
+      $("modal-assign").hidden = true;
+      showToast(`Plat ajouté à ${formatWeekLabel(weekKey)}.`, "ok");
+    });
+
+    // Courses : scope, masquage, cochage, extras, copie
+    $("shopping-scope-control").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-scope]");
+      if (!btn) return;
+      state.data.shoppingScope = btn.dataset.scope;
+      markDirty();
+      renderShopping();
+      renderNavBadges();
+    });
+
+    $("toggle-hide-checked").addEventListener("change", (e) => {
+      state.prefs.hideChecked = e.target.checked;
+      savePrefs();
+      renderShopping();
+    });
+
+    $("shopping-aisles").addEventListener("change", (e) => {
+      const input = e.target.closest("[data-check-item]");
+      if (!input) return;
+      const key = input.dataset.checkItem;
+      if (input.checked) {
+        state.data.checkedShopping[key] = true;
+      } else {
+        delete state.data.checkedShopping[key];
+      }
+      markDirty();
+      renderShopping();
+      renderNavBadges();
+    });
+
+    $("shopping-aisles").addEventListener("click", (e) => {
+      const removeBtn = e.target.closest("[data-remove-extra]");
+      if (removeBtn) {
+        const idx = parseInt(removeBtn.dataset.removeExtra, 10);
+        if (!Number.isNaN(idx)) {
+          state.data.extraShopping.splice(idx, 1);
+          markDirty();
+          renderShopping();
+          renderNavBadges();
+        }
+        return;
+      }
+      const rowContent = e.target.closest("[data-toggle-item]");
+      if (rowContent) {
+        const key = rowContent.dataset.toggleItem;
+        if (state.data.checkedShopping[key]) delete state.data.checkedShopping[key];
+        else state.data.checkedShopping[key] = true;
+        markDirty();
+        renderShopping();
+        renderNavBadges();
+      }
+    });
+
+    $("extra-shopping-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = $("extra-item-name").value.trim();
+      if (!name) return;
+      const qty = $("extra-item-qty").value.trim();
+      const aisle = $("extra-item-aisle").value;
+
+      state.data.extraShopping.push({
+        id: `extra_${Date.now().toString(36)}`,
+        name,
+        qty,
+        aisle,
+      });
+      $("extra-item-name").value = "";
+      $("extra-item-qty").value = "";
+      markDirty();
+      renderShopping();
+      renderNavBadges();
+    });
+
+    $("btn-uncheck-all").addEventListener("click", () => {
+      state.data.checkedShopping = {};
+      markDirty();
+      renderShopping();
+      renderNavBadges();
+      showToast("Liste réinitialisée.");
+    });
+
+    $("btn-copy-shopping").addEventListener("click", async () => {
+      const items = computeShoppingItems().filter((i) => !state.data.checkedShopping[i.key]);
+      if (!items.length) {
+        showToast("Aucun article restant à copier.");
+        return;
+      }
+      const grouped = new Map();
+      items.forEach((i) => {
+        if (!grouped.has(i.aisle)) grouped.set(i.aisle, []);
+        grouped.get(i.aisle).push(i);
+      });
+      const lines = ["Liste de courses :"];
+      grouped.forEach((arr, aisle) => {
+        lines.push(`\n• ${aisle}`);
+        arr.forEach((i) => {
+          lines.push(`  - ${i.name}${i.qty ? ` (${i.qty})` : ""}`);
+        });
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        showToast("Liste copiée dans le presse-papiers.", "ok");
+      } catch {
+        showToast("Impossible d'accéder au presse-papiers.", "error");
+      }
+    });
+
+    // Archives
+    $("btn-export-json").addEventListener("click", downloadBackupJson);
+
+    $("archives-list").addEventListener("click", (e) => {
+      const restoreBtn = e.target.closest("[data-restore-archive]");
+      if (restoreBtn) {
+        const idx = parseInt(restoreBtn.dataset.restoreArchive, 10);
+        const arch = state.data.archives[idx];
+        if (!arch) return;
+        const targetWeek = arch.weekKey && state.data.weeks[arch.weekKey] ? arch.weekKey : state.activeWeek;
+        if (!confirm(`Restaurer « ${arch.label} » dans ${formatWeekLabel(targetWeek)} ?`)) return;
+        state.data.weeks[targetWeek] = JSON.parse(JSON.stringify(arch.slots || {}));
+        state.activeWeek = targetWeek;
+        markDirty();
+        renderAll();
+        switchView("planning");
+        showToast("Semaine restaurée dans le planning.", "ok");
+        return;
+      }
+
+      const delBtn = e.target.closest("[data-delete-archive]");
+      if (delBtn) {
+        const idx = parseInt(delBtn.dataset.deleteArchive, 10);
+        if (!confirm("Supprimer cette archive ?")) return;
+        state.data.archives.splice(idx, 1);
+        markDirty();
+        renderArchives();
+      }
+    });
+
+    // Modale Paramètres
+    $("toggle-autosave").addEventListener("change", (e) => {
+      state.prefs.autosave = e.target.checked;
+      savePrefs();
+    });
+
+    $("btn-settings-export").addEventListener("click", downloadBackupJson);
+
+    $("settings-import-input").addEventListener("change", (e) => {
+      handleLocalFileImport(e.target.files[0], { keepGitHubMode: state.mode === "github" });
+      e.target.value = "";
+      $("modal-settings").hidden = true;
+    });
+
+    $("btn-disconnect").addEventListener("click", () => {
+      if (!confirm("Effacer le jeton GitHub de cet appareil et verrouiller le carnet ?")) return;
+      clearTimeout(state.saveTimer);
+      clearSavedConfig();
+      state.data = null;
+      state.dirty = false;
+      closeAllModals();
+      $("app-shell").hidden = true;
+      $("auth-screen").hidden = false;
+      fillAuthForm();
+      showToast("Jeton effacé de cet appareil.");
+    });
+
+    // Fermeture des modales
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = $(btn.dataset.closeModal);
+        if (target) target.hidden = true;
+      });
+    });
+
+    document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) backdrop.hidden = true;
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAllModals();
+    });
+  }
+
+  // ==================== INITIALISATION ====================
+  async function init() {
+    loadSavedConfig();
+    fillAuthForm();
+    bindEvents();
+
+    // Auto-reconnexion si le jeton est déjà enregistré sur cet appareil
+    if (state.cfg.token && state.cfg.owner) {
+      const btn = $("btn-connect");
+      btn.disabled = true;
+      btn.querySelector("span").textContent = "Ouverture automatique…";
+      try {
+        const { data, sha } = await fetchFromGitHub(state.cfg);
+        state.data = data;
+        state.sha = sha;
+        state.mode = "github";
+        updateSyncStatus("ok", "Synchronisé");
+        openApp();
+      } catch (err) {
+        const errBox = $("auth-error");
+        errBox.textContent = err.message || "Reconnexion automatique impossible. Vérifiez votre jeton.";
+        errBox.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.querySelector("span").textContent = "Ouvrir mon carnet";
+      }
+    }
+  }
+
+  init();
+})();
