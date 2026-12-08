@@ -4,8 +4,8 @@
   "description": "Planning de repas, carnet de recettes et liste de courses synchronisés avec votre dépôt GitHub privé.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#F7F3EC",
-  "theme_color": "#C4573A",
+  "background_color": "#EFF7F6",
+  "theme_color": "#5BAEB5",
   "lang": "fr",
   "icons": [
     {
