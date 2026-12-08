@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -198,7 +198,7 @@
         <div class="view-header">
           <div>
             <h1 id="recipes-heading" class="view-title">Carnet de recettes</h1>
-            <p class="view-subtitle">Vos plats habituels et vos idées à tester, classés avec leurs ingrédients.</p>
+            <p class="view-subtitle">Vos plats favoris, vos recettes déjà cuisinées et vos inspirations à tester.</p>
           </div>
           <div class="view-header-actions">
             <button type="button" id="btn-new-dish" class="btn btn--primary">
@@ -216,9 +216,9 @@
 
           <div class="filter-groups">
             <div class="segmented-control segmented-control--sm" id="origin-filter" role="group" aria-label="Filtrer par origine">
-              <button type="button" class="seg-btn is-active" data-origin="all">Tous</button>
-              <button type="button" class="seg-btn" data-origin="perso">Mes plats</button>
-              <button type="button" class="seg-btn" data-origin="idee">Idées</button>
+              <button type="button" class="seg-btn is-active" data-origin="perso">Mes plats</button>
+              <button type="button" class="seg-btn" data-origin="idee">Inspiration</button>
+              <button type="button" class="seg-btn" data-origin="all">Tout</button>
             </div>
             <select id="audience-filter" class="select-pill" aria-label="Filtrer par semaine">
               <option value="all">Toutes les semaines</option>
@@ -227,7 +227,7 @@
         </div>
 
         <div id="tags-filter-bar" class="tags-filter-bar" aria-label="Filtrer par étiquette"></div>
-        <div id="recipes-grid" class="recipes-grid"></div>
+        <div id="recipes-grid" class="recipes-container"></div>
       </section>
 
       <!-- VUE 3 : COURSES -->
@@ -373,7 +373,7 @@
             <label for="dish-origin">Catégorie</label>
             <select id="dish-origin">
               <option value="perso">Mon plat (habituel)</option>
-              <option value="idee">Idée à tester</option>
+              <option value="idee">Inspiration (à tester)</option>
             </select>
           </div>
           <div class="field">
@@ -387,6 +387,12 @@
           <div class="field">
             <label for="dish-tags">Étiquettes (séparées par des virgules)</label>
             <input type="text" id="dish-tags" placeholder="rapide, végé, congel, réconfortant…" />
+          </div>
+          <div class="field field--span2">
+            <label class="toggle-check">
+              <input type="checkbox" id="dish-favorite" />
+              <span>Épingler ce plat dans « Mes favoris »</span>
+            </label>
           </div>
           <div class="field field--span2">
             <label for="dish-notes">Notes &amp; astuces</label>
@@ -492,6 +498,6 @@
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

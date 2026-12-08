@@ -99,7 +99,7 @@
     activeWeek: null,
     recipeFilters: {
       search: "",
-      origin: "all",
+      origin: "perso",
       audience: "all",
       tag: "",
     },
@@ -505,11 +505,32 @@
             .slice(0, 3)
             .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
             .join("");
+
+          const cachedUrl = dish.imgKey ? state.imageCache.get(dish.imgKey) : null;
+          const canFetch = Boolean(dish.imgKey && state.mode === "github" && !state.imageMissing.has(dish.imgKey));
+          let thumbHtml = "";
+          if (cachedUrl) {
+            thumbHtml = `
+              <div class="meal-thumb has-photo">
+                <img class="meal-thumb-img" src="${cachedUrl}" alt="${escapeHtml(dish.name)}" />
+              </div>
+            `;
+          } else if (canFetch) {
+            thumbHtml = `
+              <div class="meal-thumb meal-thumb--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}"></div>
+            `;
+          }
+
           bodyHtml = `
-            <div class="slot-dish-name">${escapeHtml(dish.name)}</div>
-            ${dish.notes ? `<p class="meal-card-desc">${escapeHtml(dish.notes)}</p>` : ""}
-            ${slot.note ? `<div class="slot-note">Note : ${escapeHtml(slot.note)}</div>` : ""}
-            ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
+            <div class="meal-card-content">
+              ${thumbHtml}
+              <div class="meal-card-info">
+                <div class="slot-dish-name">${escapeHtml(dish.name)}</div>
+                ${dish.notes ? `<p class="meal-card-desc">${escapeHtml(dish.notes)}</p>` : ""}
+                ${slot.note ? `<div class="slot-note">Note : ${escapeHtml(slot.note)}</div>` : ""}
+                ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
+              </div>
+            </div>
           `;
         } else {
           bodyHtml = `<div class="slot-state-empty">Plat supprimé — choisir un autre plat</div>`;
@@ -543,6 +564,7 @@
 
     const grid = $("planning-grid");
     grid.innerHTML = colHeadersHtml + cardsHtml;
+    hydratePlanningImages();
   }
 
   function openSlotModal(weekKey, slotKey) {
@@ -568,18 +590,20 @@
     const q = normalizeText($("slot-dish-search").value);
     const matchWeek = $("slot-match-week").checked;
 
-    const dishes = state.data.dishes.filter((dish) => {
-      if (matchWeek && dish.audience && dish.audience !== "both" && dish.audience !== weekKey) {
-        return false;
-      }
-      if (!q) return true;
-      const hay = normalizeText(
-        `${dish.name} ${(dish.tags || []).join(" ")} ${dish.notes || ""} ${(dish.ingredients || [])
-          .map((i) => i.name)
-          .join(" ")}`
-      );
-      return hay.includes(q);
-    });
+    const dishes = state.data.dishes
+      .filter((dish) => {
+        if (matchWeek && dish.audience && dish.audience !== "both" && dish.audience !== weekKey) {
+          return false;
+        }
+        if (!q) return true;
+        const hay = normalizeText(
+          `${dish.name} ${(dish.tags || []).join(" ")} ${dish.notes || ""} ${(dish.ingredients || [])
+            .map((i) => i.name)
+            .join(" ")}`
+        );
+        return hay.includes(q);
+      })
+      .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
 
     const listEl = $("slot-dish-list");
     if (!dishes.length) {
@@ -590,11 +614,12 @@
     listEl.innerHTML = dishes
       .map((dish) => {
         const selected = current.type === "dish" && current.dishId === dish.id;
-        const originLabel = dish.origin === "idee" ? "Idée" : "Mon plat";
+        const originLabel = dish.origin === "idee" ? "Inspiration" : "Mon plat";
+        const favPrefix = dish.favorite ? "★ " : "";
         return `
           <button type="button" class="slot-dish-option ${selected ? "is-selected" : ""}" data-pick-dish="${escapeHtml(dish.id)}">
             <div>
-              <div class="slot-dish-option-title">${escapeHtml(dish.name)}</div>
+              <div class="slot-dish-option-title">${favPrefix}${escapeHtml(dish.name)}</div>
               <div class="slot-dish-option-meta">
                 ${escapeHtml(originLabel)} · ${escapeHtml(formatAudienceBadge(dish.audience))}${dish.time ? ` · ${escapeHtml(dish.time)} min` : ""}
               </div>
@@ -758,6 +783,39 @@
     });
   }
 
+  async function hydratePlanningImages() {
+    const slots = Array.from(document.querySelectorAll("#planning-grid .meal-thumb[data-img-key]"));
+    if (!slots.length) return;
+
+    const concurrency = 4;
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < slots.length) {
+        const el = slots[cursor++];
+        const key = el.dataset.imgKey;
+        if (!key) continue;
+
+        const dataUrl = await fetchDishImage(key);
+        if (!el.isConnected) continue;
+        el.classList.remove("meal-thumb--loading");
+
+        if (dataUrl) {
+          const img = document.createElement("img");
+          img.className = "meal-thumb-img";
+          img.alt = el.dataset.dishName || "";
+          img.src = dataUrl;
+          el.prepend(img);
+          requestAnimationFrame(() => el.classList.add("has-photo"));
+        } else {
+          el.remove();
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, slots.length) }, () => worker()));
+  }
+
   async function hydrateRecipeImages() {
     const slots = Array.from(document.querySelectorAll("#recipes-grid .recipe-media[data-img-key]"));
     if (!slots.length) return;
@@ -800,6 +858,88 @@
   }
 
   // ==================== VUE 2 : RECETTES ====================
+  const STAR_ICON = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+
+  function getDishUsageTotal(dish) {
+    return Object.values(dish.counts || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  }
+
+  function buildRecipeCardHtml(dish) {
+    const isIdea = dish.origin === "idee";
+    const isFav = Boolean(dish.favorite);
+    const ingNames = (dish.ingredients || []).map((i) => i.name).filter(Boolean);
+    const ingPreview = ingNames.length
+      ? `<strong>Ingrédients (${ingNames.length}) :</strong> ${escapeHtml(ingNames.slice(0, 5).join(", "))}${ingNames.length > 5 ? "…" : ""}`
+      : `<span>Aucun ingrédient listé</span>`;
+
+    const totalCount = getDishUsageTotal(dish);
+    const tagsHtml = (dish.tags || [])
+      .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
+      .join("");
+
+    const cachedUrl = dish.imgKey ? state.imageCache.get(dish.imgKey) : null;
+    const canFetch = Boolean(dish.imgKey && state.mode === "github" && !state.imageMissing.has(dish.imgKey));
+    const timePill = dish.time ? `<span class="recipe-time-pill">${escapeHtml(dish.time)} min</span>` : "";
+    const favBtn = `
+      <button type="button" class="fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(dish.id)}" title="${isFav ? "Retirer des favoris" : "Ajouter aux favoris"}" aria-label="${isFav ? "Retirer des favoris" : "Ajouter aux favoris"}" aria-pressed="${isFav}">
+        ${STAR_ICON}
+      </button>
+    `;
+
+    let mediaHtml = "";
+    if (cachedUrl) {
+      mediaHtml = `
+        <div class="recipe-media has-photo">
+          <img class="recipe-photo" src="${cachedUrl}" alt="${escapeHtml(dish.name)}" />
+          ${favBtn}
+          ${timePill}
+        </div>
+      `;
+    } else if (canFetch) {
+      mediaHtml = `
+        <div class="recipe-media recipe-media--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}">
+          ${favBtn}
+          ${timePill}
+        </div>
+      `;
+    } else {
+      mediaHtml = `
+        <div class="recipe-media recipe-media--placeholder">
+          <div class="recipe-placeholder">${RECIPE_PLACEHOLDER_ICON}<span>Photo à ajouter</span></div>
+          ${favBtn}
+          ${timePill}
+        </div>
+      `;
+    }
+
+    return `
+      <article class="recipe-card">
+        ${mediaHtml}
+        <div class="recipe-card-body">
+          <div class="recipe-card-top">
+            <div class="recipe-badges">
+              <span class="badge ${isIdea ? "badge--idee" : "badge--perso"}">${isIdea ? "Inspiration" : "Mon plat"}</span>
+              <span class="badge badge--audience">${escapeHtml(formatAudienceBadge(dish.audience))}</span>
+            </div>
+          </div>
+
+          <h2 class="recipe-title">${escapeHtml(dish.name)}</h2>
+          ${dish.notes ? `<p class="recipe-notes">${escapeHtml(dish.notes)}</p>` : ""}
+          ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
+          <div class="recipe-ingredients-preview">${ingPreview}</div>
+        </div>
+
+        <div class="recipe-card-footer">
+          <span class="recipe-counts">${totalCount > 0 ? `Fait ${totalCount}×` : "Pas encore compté"}</span>
+          <div class="recipe-card-actions">
+            <button type="button" class="btn btn--soft btn--sm" data-assign-dish="${escapeHtml(dish.id)}">Planifier</button>
+            <button type="button" class="btn btn--ghost btn--sm" data-edit-dish="${escapeHtml(dish.id)}">Modifier</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
   function renderRecipes() {
     const weekKeys = getWeekKeys();
     const audienceSelect = $("audience-filter");
@@ -811,10 +951,19 @@
     `;
     audienceSelect.value = prevVal;
 
+    // Synchronise l'onglet actif d'origine
+    $("origin-filter")
+      .querySelectorAll(".seg-btn")
+      .forEach((b) => b.classList.toggle("is-active", b.dataset.origin === state.recipeFilters.origin));
+
     // Collecte des tags
     const tagSet = new Set();
     state.data.dishes.forEach((d) => (d.tags || []).forEach((t) => tagSet.add(t)));
     const allTags = Array.from(tagSet).sort((a, b) => a.localeCompare(b, "fr"));
+
+    if (state.recipeFilters.tag && !allTags.includes(state.recipeFilters.tag)) {
+      state.recipeFilters.tag = "";
+    }
 
     $("tags-filter-bar").innerHTML = allTags.length
       ? `<button type="button" class="tag-filter-btn ${!state.recipeFilters.tag ? "is-active" : ""}" data-tag="">Toutes les étiquettes</button>` +
@@ -852,85 +1001,72 @@
       return hay.includes(q);
     });
 
-    const grid = $("recipes-grid");
+    const container = $("recipes-grid");
     if (!filtered.length) {
-      grid.innerHTML = `
-        <div class="empty-state field--span2">
+      const hasActiveFilters = Boolean(
+        state.recipeFilters.search || state.recipeFilters.audience !== "all" || state.recipeFilters.tag
+      );
+      container.innerHTML = `
+        <div class="empty-state">
           <h3>Aucune recette trouvée</h3>
           <p>Essayez d'élargir vos filtres ou ajoutez un nouveau plat à votre carnet.</p>
+          ${hasActiveFilters ? `<div style="margin-top: 14px;"><button type="button" class="btn btn--soft btn--sm" data-reset-filters>Réinitialiser les filtres</button></div>` : ""}
         </div>
       `;
       return;
     }
 
-    grid.innerHTML = filtered
-      .map((dish) => {
-        const isIdea = dish.origin === "idee";
-        const ingNames = (dish.ingredients || []).map((i) => i.name).filter(Boolean);
-        const ingPreview = ingNames.length
-          ? `<strong>Ingrédients (${ingNames.length}) :</strong> ${escapeHtml(ingNames.slice(0, 5).join(", "))}${ingNames.length > 5 ? "…" : ""}`
-          : `<span>Aucun ingrédient listé</span>`;
+    const byUsageThenName = (a, b) => {
+      const diff = getDishUsageTotal(b) - getDishUsageTotal(a);
+      if (diff !== 0) return diff;
+      return (a.name || "").localeCompare(b.name || "", "fr");
+    };
 
-        const totalCount = Object.values(dish.counts || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
-        const tagsHtml = (dish.tags || [])
-          .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
-          .join("");
+    if (state.recipeFilters.origin === "perso") {
+      const favorites = filtered.filter((d) => Boolean(d.favorite)).sort(byUsageThenName);
+      const others = filtered.filter((d) => !d.favorite).sort(byUsageThenName);
 
-        const cachedUrl = dish.imgKey ? state.imageCache.get(dish.imgKey) : null;
-        const canFetch = Boolean(dish.imgKey && state.mode === "github" && !state.imageMissing.has(dish.imgKey));
-        const timePill = dish.time ? `<span class="recipe-time-pill">${escapeHtml(dish.time)} min</span>` : "";
-
-        let mediaHtml = "";
-        if (cachedUrl) {
-          mediaHtml = `
-            <div class="recipe-media has-photo">
-              <img class="recipe-photo" src="${cachedUrl}" alt="${escapeHtml(dish.name)}" />
-              ${timePill}
-            </div>
-          `;
-        } else if (canFetch) {
-          mediaHtml = `
-            <div class="recipe-media recipe-media--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}">
-              ${timePill}
-            </div>
-          `;
-        } else {
-          mediaHtml = `
-            <div class="recipe-media recipe-media--placeholder">
-              <div class="recipe-placeholder">${RECIPE_PLACEHOLDER_ICON}<span>Photo à ajouter</span></div>
-              ${timePill}
-            </div>
-          `;
-        }
-
-        return `
-          <article class="recipe-card">
-            ${mediaHtml}
-            <div class="recipe-card-body">
-              <div class="recipe-card-top">
-                <div class="recipe-badges">
-                  <span class="badge ${isIdea ? "badge--idee" : "badge--perso"}">${isIdea ? "Idée" : "Mon plat"}</span>
-                  <span class="badge badge--audience">${escapeHtml(formatAudienceBadge(dish.audience))}</span>
-                </div>
-              </div>
-
-              <h2 class="recipe-title">${escapeHtml(dish.name)}</h2>
-              ${dish.notes ? `<p class="recipe-notes">${escapeHtml(dish.notes)}</p>` : ""}
-              ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
-              <div class="recipe-ingredients-preview">${ingPreview}</div>
-            </div>
-
-            <div class="recipe-card-footer">
-              <span class="recipe-counts">${totalCount > 0 ? `Fait ${totalCount}×` : "Pas encore compté"}</span>
-              <div class="recipe-card-actions">
-                <button type="button" class="btn btn--soft btn--sm" data-assign-dish="${escapeHtml(dish.id)}">Planifier</button>
-                <button type="button" class="btn btn--ghost btn--sm" data-edit-dish="${escapeHtml(dish.id)}">Modifier</button>
-              </div>
-            </div>
-          </article>
+      const favoritesBody = favorites.length
+        ? `<div class="recipes-grid">${favorites.map(buildRecipeCardHtml).join("")}</div>`
+        : `
+          <div class="favorites-empty-hint">
+            ${STAR_ICON}
+            <span>Cliquez sur l'étoile d'un plat ci-dessous pour l'épingler ici dans <strong>Mes favoris</strong>.</span>
+          </div>
         `;
-      })
-      .join("");
+
+      const othersBody = others.length
+        ? `<div class="recipes-grid">${others.map(buildRecipeCardHtml).join("")}</div>`
+        : `<div class="favorites-empty-hint"><span>Tous vos plats affichés sont déjà épinglés dans vos favoris !</span></div>`;
+
+      container.innerHTML = `
+        <div class="recipes-section">
+          <div class="recipes-section-header">
+            <h2 class="recipes-section-title">
+              ${STAR_ICON}
+              <span>Mes favoris</span>
+              <span class="recipes-section-count">${favorites.length}</span>
+            </h2>
+          </div>
+          ${favoritesBody}
+        </div>
+
+        <div class="recipes-divider" role="separator">
+          <span class="recipes-divider-pill">Déjà utilisés · Moins récurrents (${others.length})</span>
+        </div>
+
+        <div class="recipes-section">
+          ${othersBody}
+        </div>
+      `;
+    } else {
+      const sorted = [...filtered].sort((a, b) => {
+        const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
+        if (favDiff !== 0) return favDiff;
+        return byUsageThenName(a, b);
+      });
+      container.innerHTML = `<div class="recipes-grid">${sorted.map(buildRecipeCardHtml).join("")}</div>`;
+    }
 
     hydrateRecipeImages();
   }
@@ -981,10 +1117,11 @@
     $("modal-dish-title").textContent = dish ? "Modifier le plat" : "Nouveau plat";
     $("dish-id").value = dish ? dish.id : "";
     $("dish-name").value = dish ? dish.name : "";
-    $("dish-origin").value = dish ? dish.origin || "perso" : "perso";
+    $("dish-origin").value = dish ? dish.origin || "perso" : state.recipeFilters.origin === "idee" ? "idee" : "perso";
     populateDishAudienceSelect($("dish-audience"), dish ? dish.audience : "both");
     $("dish-time").value = dish && typeof dish.time === "number" ? dish.time : 25;
     $("dish-tags").value = dish && Array.isArray(dish.tags) ? dish.tags.join(", ") : "";
+    $("dish-favorite").checked = Boolean(dish && dish.favorite);
     $("dish-notes").value = dish ? dish.notes || "" : "";
     $("btn-delete-dish").hidden = !dish;
 
@@ -1579,6 +1716,25 @@
     $("btn-new-dish").addEventListener("click", () => openDishModal(null));
 
     $("recipes-grid").addEventListener("click", (e) => {
+      const favBtn = e.target.closest("[data-toggle-fav]");
+      if (favBtn) {
+        const dish = getDishById(favBtn.dataset.toggleFav);
+        if (!dish) return;
+        dish.favorite = !dish.favorite;
+        markDirty();
+        renderRecipes();
+        showToast(dish.favorite ? "Ajouté à Mes favoris ★" : "Retiré des favoris.", "ok");
+        return;
+      }
+      const resetBtn = e.target.closest("[data-reset-filters]");
+      if (resetBtn) {
+        state.recipeFilters.search = "";
+        state.recipeFilters.audience = "all";
+        state.recipeFilters.tag = "";
+        $("recipes-search").value = "";
+        renderRecipes();
+        return;
+      }
       const editBtn = e.target.closest("[data-edit-dish]");
       if (editBtn) {
         openDishModal(editBtn.dataset.editDish);
@@ -1634,6 +1790,7 @@
           .value.split(",")
           .map((t) => t.trim())
           .filter(Boolean);
+        const favorite = Boolean($("dish-favorite").checked);
         const notes = $("dish-notes").value.trim();
 
         const ingredients = [];
@@ -1669,6 +1826,7 @@
           targetDish.origin = origin;
           targetDish.audience = audience;
           targetDish.time = time;
+          targetDish.favorite = favorite;
           targetDish.imgKey = finalImgKey;
           targetDish.tags = tags;
           targetDish.notes = notes;
@@ -1684,6 +1842,7 @@
             origin,
             audience,
             time,
+            favorite,
             imgKey: finalImgKey,
             tags,
             notes,
