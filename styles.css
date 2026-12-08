@@ -631,92 +631,136 @@ code {
 
 .planning-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
 }
 
-.day-card {
+.planning-col-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.planning-col-header--soir {
+  background: #dfeff4;
+  color: #266b7d;
+}
+
+.planning-col-header--midi {
+  background: #ddf2ea;
+  color: #2c7862;
+}
+
+.meal-card {
+  width: 100%;
+  text-align: left;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
+  padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  transition: transform var(--transition), box-shadow var(--transition), border-color var(--transition);
 }
 
-.day-card-header {
+.meal-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--accent);
+}
+
+.meal-card--out {
+  background: rgba(250, 254, 253, 0.72);
+  border-style: dashed;
+}
+
+.meal-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  background: linear-gradient(180deg, #eff8f7 0%, #e1f1ef 100%);
+  gap: 10px;
+  padding: 11px 16px;
   border-bottom: 1px solid var(--border);
 }
 
-.day-name {
+.meal-card--soir .meal-card-header {
+  background: linear-gradient(180deg, #edf6f9 0%, #e1eff4 100%);
+}
+
+.meal-card--midi .meal-card-header {
+  background: linear-gradient(180deg, #eef8f4 0%, #e1f2eb 100%);
+}
+
+.meal-card-day {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-family: var(--font-display);
-  font-size: 1.05rem;
+  font-size: 1.02rem;
   font-weight: 600;
   letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
-.day-sub {
-  font-size: 0.76rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-soft);
+.meal-card--soir .meal-card-day svg {
+  color: #2b7b8f;
 }
 
-.day-slots {
-  display: flex;
-  flex-direction: column;
+.meal-card--midi .meal-card-day svg {
+  color: #34876e;
 }
 
-.slot-row {
-  width: 100%;
-  text-align: left;
-  border: none;
-  background: transparent;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: background var(--transition);
-}
-
-.slot-row + .slot-row {
-  border-top: 1px dashed var(--border);
-}
-
-.slot-row:hover {
-  background: var(--bg-hover);
-}
-
-.slot-row-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.slot-period {
-  font-size: 0.75rem;
+.meal-card-period {
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--ink-soft);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.75);
+  color: var(--ink-muted);
+}
+
+.meal-card-body {
+  padding: 15px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1;
+}
+
+.meal-card-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .slot-time {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.72);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
 }
 
 .slot-dish-name {
-  font-size: 0.98rem;
+  font-size: 1.02rem;
   font-weight: 600;
   color: var(--ink);
   line-height: 1.3;
@@ -729,7 +773,7 @@ code {
 }
 
 .slot-state-empty {
-  font-size: 0.9rem;
+  font-size: 0.92rem;
   color: var(--accent);
   font-weight: 600;
 }
@@ -1606,6 +1650,10 @@ code {
 
   .ingredient-row input:first-child {
     grid-column: 1 / -1;
+  }
+
+  .planning-col-header {
+    display: none;
   }
 
   .planning-grid,

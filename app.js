@@ -70,6 +70,8 @@
   const ALL_SLOTS = DAY_GROUPS.flatMap((g) =>
     g.slots.map((s) => ({
       key: s.key,
+      day: g.label,
+      period: s.period,
       label: `${g.label} · ${s.period}`,
     }))
   );
@@ -474,61 +476,68 @@
       <span>${outCount} extérieurs · ${emptyCount} libres</span>
     `;
 
-    const grid = $("planning-grid");
-    grid.innerHTML = DAY_GROUPS.map((group) => {
-      const slotsHtml = group.slots
-        .map(({ key, period }) => {
-          const slot = weekData[key] || { type: "empty" };
-          let bodyHtml = "";
-          let rightMeta = "";
+    const moonIcon = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
+    const sunIcon = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`;
 
-          if (slot.type === "dish" && slot.dishId) {
-            const dish = getDishById(slot.dishId);
-            if (dish) {
-              rightMeta = dish.time ? `<span class="slot-time">${escapeHtml(dish.time)} min</span>` : "";
-              const tagsHtml = (dish.tags || [])
-                .slice(0, 3)
-                .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
-                .join("");
-              bodyHtml = `
-                <div class="slot-dish-name">${escapeHtml(dish.name)}</div>
-                ${slot.note ? `<div class="slot-note">Note : ${escapeHtml(slot.note)}</div>` : ""}
-                ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
-              `;
-            } else {
-              bodyHtml = `<div class="slot-state-empty">Plat supprimé — choisir un autre plat</div>`;
-            }
-          } else if (slot.type === "out") {
-            bodyHtml = `
-              <div class="slot-state-out">À l'extérieur / pas de cuisine</div>
-              ${slot.note ? `<div class="slot-note">${escapeHtml(slot.note)}</div>` : ""}
-            `;
-          } else {
-            bodyHtml = `<div class="slot-state-empty">+ Choisir un repas</div>`;
-          }
+    const colHeadersHtml = `
+      <div class="planning-col-header planning-col-header--soir">${moonIcon}<span>Soir</span></div>
+      <div class="planning-col-header planning-col-header--midi">${sunIcon}<span>Midi</span></div>
+    `;
 
-          return `
-            <button type="button" class="slot-row" data-slot-key="${escapeHtml(key)}">
-              <div class="slot-row-top">
-                <span class="slot-period">${escapeHtml(period)}</span>
-                ${rightMeta}
-              </div>
-              ${bodyHtml}
-            </button>
+    const cardsHtml = ALL_SLOTS.map(({ key, day, period }) => {
+      const slot = weekData[key] || { type: "empty" };
+      const isSoir = period === "Soir";
+      let stateClass = "meal-card--empty";
+      let bodyHtml = "";
+      let rightMeta = "";
+
+      if (slot.type === "dish" && slot.dishId) {
+        const dish = getDishById(slot.dishId);
+        if (dish) {
+          stateClass = "meal-card--dish";
+          rightMeta = dish.time ? `<span class="slot-time">${escapeHtml(dish.time)} min</span>` : "";
+          const tagsHtml = (dish.tags || [])
+            .slice(0, 3)
+            .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+            .join("");
+          bodyHtml = `
+            <div class="slot-dish-name">${escapeHtml(dish.name)}</div>
+            ${dish.notes ? `<p class="meal-card-desc">${escapeHtml(dish.notes)}</p>` : ""}
+            ${slot.note ? `<div class="slot-note">Note : ${escapeHtml(slot.note)}</div>` : ""}
+            ${tagsHtml ? `<div class="slot-tags">${tagsHtml}</div>` : ""}
           `;
-        })
-        .join("");
+        } else {
+          bodyHtml = `<div class="slot-state-empty">Plat supprimé — choisir un autre plat</div>`;
+        }
+      } else if (slot.type === "out") {
+        stateClass = "meal-card--out";
+        bodyHtml = `
+          <div class="slot-state-out">À l'extérieur / pas de cuisine</div>
+          ${slot.note ? `<div class="slot-note">${escapeHtml(slot.note)}</div>` : ""}
+        `;
+      } else {
+        bodyHtml = `<div class="slot-state-empty">+ Choisir un repas</div>`;
+      }
 
       return `
-        <article class="day-card">
-          <div class="day-card-header">
-            <span class="day-name">${escapeHtml(group.label)}</span>
-            <span class="day-sub">${escapeHtml(group.sub)}</span>
+        <button type="button" class="meal-card ${isSoir ? "meal-card--soir" : "meal-card--midi"} ${stateClass}" data-slot-key="${escapeHtml(key)}">
+          <div class="meal-card-header">
+            <span class="meal-card-day">
+              ${isSoir ? moonIcon : sunIcon}
+              <span>${escapeHtml(day)}</span>
+              <span class="meal-card-period">${escapeHtml(period)}</span>
+            </span>
+            ${rightMeta}
           </div>
-          <div class="day-slots">${slotsHtml}</div>
-        </article>
+          <div class="meal-card-body">
+            ${bodyHtml}
+          </div>
+        </button>
       `;
     }).join("");
+
+    const grid = $("planning-grid");
+    grid.innerHTML = colHeadersHtml + cardsHtml;
   }
 
   function openSlotModal(weekKey, slotKey) {
