@@ -545,20 +545,35 @@
         bodyHtml = `<div class="slot-state-empty">+ Choisir un repas</div>`;
       }
 
+      const canClean = slot.type !== "empty";
+      const footerHtml = canClean
+        ? `
+          <div class="meal-card-footer">
+            <button type="button" class="meal-clean-btn" data-clear-slot="${escapeHtml(key)}" title="Vider ce créneau">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              <span>Clean</span>
+            </button>
+          </div>
+        `
+        : "";
+
       return `
-        <button type="button" class="meal-card ${isSoir ? "meal-card--soir" : "meal-card--midi"} ${stateClass}" data-slot-key="${escapeHtml(key)}">
-          <div class="meal-card-header">
-            <span class="meal-card-day">
-              ${isSoir ? moonIcon : sunIcon}
-              <span>${escapeHtml(day)}</span>
-              <span class="meal-card-period">${escapeHtml(period)}</span>
-            </span>
-            ${rightMeta}
-          </div>
-          <div class="meal-card-body">
-            ${bodyHtml}
-          </div>
-        </button>
+        <article class="meal-card ${isSoir ? "meal-card--soir" : "meal-card--midi"} ${stateClass}">
+          <button type="button" class="meal-card-main" data-slot-key="${escapeHtml(key)}">
+            <div class="meal-card-header">
+              <span class="meal-card-day">
+                ${isSoir ? moonIcon : sunIcon}
+                <span>${escapeHtml(day)}</span>
+                <span class="meal-card-period">${escapeHtml(period)}</span>
+              </span>
+              ${rightMeta}
+            </div>
+            <div class="meal-card-body">
+              ${bodyHtml}
+            </div>
+          </button>
+          ${footerHtml}
+        </article>
       `;
     }).join("");
 
@@ -1610,8 +1625,14 @@
       renderPlanning();
     });
 
-    // Planning : clic sur un créneau
+    // Planning : clic sur un créneau ou sur Clean
     $("planning-grid").addEventListener("click", (e) => {
+      const clearBtn = e.target.closest("[data-clear-slot]");
+      if (clearBtn) {
+        setSlotValue(state.activeWeek, clearBtn.dataset.clearSlot, { type: "empty" });
+        showToast("Créneau vidé.");
+        return;
+      }
       const row = e.target.closest("[data-slot-key]");
       if (!row) return;
       openSlotModal(state.activeWeek, row.dataset.slotKey);

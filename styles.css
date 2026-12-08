@@ -682,6 +682,46 @@ code {
   border-style: dashed;
 }
 
+.meal-card-main {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.meal-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 7px 12px;
+  border-top: 1px dashed var(--border);
+  background: rgba(239, 247, 246, 0.55);
+}
+
+.meal-clean-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+
+.meal-clean-btn:hover {
+  background: var(--danger-soft);
+  border-color: rgba(192, 82, 88, 0.3);
+  color: var(--danger);
+}
+
 .meal-card-header {
   display: flex;
   align-items: center;
