@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -290,7 +290,7 @@
         <div class="view-header">
           <div>
             <h1 id="nutrition-heading" class="view-title">Nutrition &amp; photo</h1>
-            <p class="view-subtitle">Prenez votre plat en photo pour estimer ses calories et son apport en protéines.</p>
+            <p class="view-subtitle">Prenez votre plat en photo ou décrivez-le pour estimer ses calories et son apport en protéines.</p>
           </div>
           <div class="view-header-actions">
             <span id="ai-key-status-pill" class="sync-pill sync-pill--local">
@@ -324,7 +324,7 @@
           </div>
         </details>
 
-        <!-- Zone scan photo -->
+        <!-- Zone scan photo ou description texte -->
         <div class="nutrition-scanner-card">
           <div class="nutrition-upload-bar">
             <label class="btn btn--primary file-upload-btn" for="nutrition-camera-input">
@@ -344,13 +344,14 @@
             </button>
           </div>
 
-          <div class="nutrition-hint-row">
-            <input type="text" id="nutrition-hint-input" placeholder="Précision optionnelle pour affiner l'estimation (ex. 150 g poulet, 1 c.à.s d'huile, sauce légère…)" />
-          </div>
+          <form id="nutrition-text-form" class="nutrition-hint-row">
+            <input type="text" id="nutrition-hint-input" placeholder="Décrivez un plat sans photo (ex. 2 œufs + pain complet + avocat) ou ajoutez une précision…" />
+            <button type="submit" id="btn-analyze-text" class="btn btn--soft btn--sm">Estimer par IA</button>
+          </form>
 
           <!-- Prévisualisation + résultat de l'analyse -->
           <div id="nutrition-workspace" class="nutrition-workspace" hidden>
-            <div class="nutrition-preview-col">
+            <div id="nutrition-preview-col" class="nutrition-preview-col">
               <div class="nutrition-photo-frame">
                 <img id="nutrition-preview-img" alt="Aperçu du plat" />
               </div>
@@ -364,7 +365,7 @@
               <div id="nutrition-loading" class="nutrition-loading" hidden>
                 <div class="nutrition-spinner" aria-hidden="true"></div>
                 <div>
-                  <strong>Analyse de votre assiette en cours…</strong>
+                  <strong>Analyse de votre repas en cours…</strong>
                   <p>Estimation des portions, des calories et de l'apport en protéines.</p>
                 </div>
               </div>
@@ -374,7 +375,7 @@
               <form id="nutrition-result-form" class="nutrition-result-form" hidden>
                 <div class="nutrition-result-header">
                   <div class="field nutrition-name-field">
-                    <label for="result-meal-name">Plat détecté</label>
+                    <label for="result-meal-name">Plat / description</label>
                     <input type="text" id="result-meal-name" required />
                   </div>
                   <div class="field nutrition-period-field">
@@ -410,12 +411,22 @@
                 <div id="result-extra-macros" class="nutrition-macros-pills"></div>
                 <div id="result-breakdown" class="nutrition-breakdown"></div>
                 <p id="result-comment" class="nutrition-comment" hidden></p>
-                <p class="nutrition-disclaimer">Estimation visuelle indicative par IA — vous pouvez ajuster les valeurs avant d'enregistrer.</p>
+
+                <div class="nutrition-refine-box">
+                  <label for="result-refine-input">Apporter un complément ou corriger pour recalculer</label>
+                  <div class="nutrition-refine-row">
+                    <input type="text" id="result-refine-input" placeholder="Ex. cœur Nutella, 150 g de poulet, sauce légère, mangé la moitié…" />
+                    <button type="button" id="btn-refine-analysis" class="btn btn--soft btn--sm">Recalculer</button>
+                  </div>
+                </div>
+
+                <p class="nutrition-disclaimer">Estimation indicative par IA — vous pouvez recalculer avec une précision ou ajuster les chiffres avant d'enregistrer.</p>
 
                 <div class="nutrition-result-actions">
                   <button type="submit" id="btn-save-nutrition-entry" class="btn btn--primary">
                     Enregistrer dans mon suivi du jour
                   </button>
+                  <button type="button" id="btn-cancel-result" class="btn btn--ghost btn--sm">Annuler</button>
                 </div>
               </form>
             </div>
@@ -705,6 +716,6 @@
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
