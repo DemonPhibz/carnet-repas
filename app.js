@@ -1912,7 +1912,10 @@
                 <div class="nutrition-entry-body">
                   <div class="nutrition-entry-top">
                     <span class="nutrition-entry-title">${escapeHtml(entry.name)}</span>
-                    <button type="button" class="icon-btn" data-delete-nutrition="${escapeHtml(entry.id)}" title="Supprimer cette entrée" aria-label="Supprimer">✕</button>
+                    <div class="nutrition-entry-actions">
+                      <button type="button" class="btn btn--ghost btn--sm" data-edit-nutrition="${escapeHtml(entry.id)}">Modifier</button>
+                      <button type="button" class="icon-btn" data-delete-nutrition="${escapeHtml(entry.id)}" title="Supprimer cette entrée" aria-label="Supprimer">✕</button>
+                    </div>
                   </div>
                   <div class="nutrition-entry-stats">
                     ${entry.period ? `<span class="tag">${escapeHtml(entry.period)}</span>` : ""}
@@ -1942,6 +1945,27 @@
       .join("");
 
     hydrateNutritionImages();
+  }
+
+  let editingNutritionItems = null;
+
+  function openNutritionEditModal(entryId) {
+    const entry = (state.data.nutritionLog || []).find((e) => e.id === entryId);
+    if (!entry) return;
+    editingNutritionItems = Array.isArray(entry.items) ? entry.items : [];
+    $("edit-nut-id").value = entry.id;
+    $("edit-nut-name").value = entry.name || "";
+    $("edit-nut-period").value = entry.period || "Soir";
+    $("edit-nut-date").value = entry.date || getTodayIsoDate();
+    $("edit-nut-calories").value = Number(entry.calories) || 0;
+    $("edit-nut-proteins").value = Number(entry.proteins) || 0;
+    $("edit-nut-carbs").value = entry.carbs ? Number(entry.carbs) : "";
+    $("edit-nut-fat").value = entry.fat ? Number(entry.fat) : "";
+    $("edit-nut-comment").value = entry.comment || "";
+    $("edit-nut-refine").value = "";
+    $("edit-nut-error").hidden = true;
+    $("modal-nutrition-edit").hidden = false;
+    $("edit-nut-name").focus();
   }
 
   // ==================== VUE 5 : ARCHIVES ====================
@@ -2788,6 +2812,11 @@
     });
 
     $("nutrition-log-list").addEventListener("click", (e) => {
+      const editBtn = e.target.closest("[data-edit-nutrition]");
+      if (editBtn) {
+        openNutritionEditModal(editBtn.dataset.editNutrition);
+        return;
+      }
       const delBtn = e.target.closest("[data-delete-nutrition]");
       if (!delBtn) return;
       if (!confirm("Supprimer ce repas de votre suivi nutrition ?")) return;
@@ -2796,6 +2825,99 @@
       markDirty();
       renderNutrition();
       showToast("Entrée supprimée.");
+    });
+
+    $("nutrition-edit-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const id = $("edit-nut-id").value;
+      const entry = (state.data.nutritionLog || []).find((item) => item.id === id);
+      if (!entry) return;
+
+      const name = $("edit-nut-name").value.trim();
+      if (!name) return;
+
+      entry.name = name;
+      entry.period = $("edit-nut-period").value;
+      entry.date = $("edit-nut-date").value || entry.date || getTodayIsoDate();
+      entry.calories = Math.max(0, Math.round(Number($("edit-nut-calories").value) || 0));
+      entry.proteins = Math.max(0, Math.round(Number($("edit-nut-proteins").value) || 0));
+      entry.carbs = Math.max(0, Math.round(Number($("edit-nut-carbs").value) || 0));
+      entry.fat = Math.max(0, Math.round(Number($("edit-nut-fat").value) || 0));
+      entry.comment = $("edit-nut-comment").value.trim();
+      if (Array.isArray(editingNutritionItems)) {
+        entry.items = editingNutritionItems;
+      }
+
+      $("modal-nutrition-edit").hidden = true;
+      markDirty();
+      renderNutrition();
+      showToast("Repas mis à jour.", "ok");
+    });
+
+    $("btn-edit-nut-delete").addEventListener("click", () => {
+      const id = $("edit-nut-id").value;
+      if (!id) return;
+      if (!confirm("Supprimer ce repas de votre suivi nutrition ?")) return;
+      state.data.nutritionLog = (state.data.nutritionLog || []).filter((item) => item.id !== id);
+      $("modal-nutrition-edit").hidden = true;
+      markDirty();
+      renderNutrition();
+      showToast("Entrée supprimée.");
+    });
+
+    async function recalculateEditingNutritionEntry() {
+      const id = $("edit-nut-id").value;
+      const entry = (state.data.nutritionLog || []).find((item) => item.id === id);
+      if (!entry) return;
+
+      const btn = $("btn-edit-nut-recalc");
+      const errBox = $("edit-nut-error");
+      errBox.hidden = true;
+      btn.disabled = true;
+      btn.textContent = "Calcul…";
+
+      try {
+        const editedMealName = $("edit-nut-name").value.trim();
+        const refinement = $("edit-nut-refine").value.trim();
+        const photoUrl = entry.imgKey ? await fetchDishImage(entry.imgKey) : null;
+
+        const result = await analyzeMealWithGemini({
+          dataUrl: photoUrl,
+          description: editedMealName || entry.name,
+          previousAnalysis: {
+            mealName: entry.name,
+            calories: Number($("edit-nut-calories").value) || entry.calories || 0,
+            proteins: Number($("edit-nut-proteins").value) || entry.proteins || 0,
+          },
+          editedMealName,
+          refinement,
+          contextNotes: [],
+        });
+
+        $("edit-nut-name").value = result.mealName;
+        $("edit-nut-calories").value = result.calories;
+        $("edit-nut-proteins").value = result.proteins;
+        $("edit-nut-carbs").value = result.carbs || "";
+        $("edit-nut-fat").value = result.fat || "";
+        if (result.comment) $("edit-nut-comment").value = result.comment;
+        editingNutritionItems = result.items || [];
+        $("edit-nut-refine").value = "";
+        showToast("Valeurs recalculées ! Cliquez sur Enregistrer pour valider.", "ok");
+      } catch (err) {
+        errBox.textContent = err.message || "Impossible de recalculer par IA.";
+        errBox.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Recalculer";
+      }
+    }
+
+    $("btn-edit-nut-recalc").addEventListener("click", recalculateEditingNutritionEntry);
+    $("edit-nut-refine").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        recalculateEditingNutritionEntry();
+      }
     });
 
     // Archives

@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -713,9 +713,79 @@
     </div>
   </div>
 
+  <!-- MODALE 5 : MODIFIER UN REPAS DU SUIVI NUTRITION -->
+  <div id="modal-nutrition-edit" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-nut-edit-title">
+      <div class="modal-header">
+        <h2 id="modal-nut-edit-title" class="modal-title">Modifier ce repas</h2>
+        <button type="button" class="icon-btn modal-close" data-close-modal="modal-nutrition-edit" aria-label="Fermer">✕</button>
+      </div>
+      <form id="nutrition-edit-form" class="modal-body">
+        <input type="hidden" id="edit-nut-id" />
+        <div class="form-grid-2">
+          <div class="field field--span2">
+            <label for="edit-nut-name">Nom du plat / description</label>
+            <input type="text" id="edit-nut-name" required />
+          </div>
+          <div class="field">
+            <label for="edit-nut-period">Moment</label>
+            <select id="edit-nut-period">
+              <option value="Petit-déj">Petit-déj</option>
+              <option value="Midi">Midi</option>
+              <option value="Goûter">Goûter</option>
+              <option value="Soir">Soir</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="edit-nut-date">Date</label>
+            <input type="date" id="edit-nut-date" required />
+          </div>
+          <div class="field">
+            <label for="edit-nut-calories">Calories (kcal)</label>
+            <input type="number" id="edit-nut-calories" min="0" max="5000" required />
+          </div>
+          <div class="field">
+            <label for="edit-nut-proteins">Protéines (g)</label>
+            <input type="number" id="edit-nut-proteins" min="0" max="300" required />
+          </div>
+          <div class="field">
+            <label for="edit-nut-carbs">Glucides (g, optionnel)</label>
+            <input type="number" id="edit-nut-carbs" min="0" max="600" />
+          </div>
+          <div class="field">
+            <label for="edit-nut-fat">Lipides (g, optionnel)</label>
+            <input type="number" id="edit-nut-fat" min="0" max="300" />
+          </div>
+          <div class="field field--span2">
+            <label for="edit-nut-comment">Note / commentaire (optionnel)</label>
+            <input type="text" id="edit-nut-comment" placeholder="Petite remarque sur ce repas…" />
+          </div>
+        </div>
+
+        <div class="nutrition-refine-box">
+          <label for="edit-nut-refine">Recalculer automatiquement par IA (optionnel)</label>
+          <div class="nutrition-refine-row">
+            <input type="text" id="edit-nut-refine" placeholder="Ex. j'ai rajouté 1 tranche de pain, mangé les 2/3…" />
+            <button type="button" id="btn-edit-nut-recalc" class="btn btn--soft btn--sm">Recalculer</button>
+          </div>
+        </div>
+
+        <div id="edit-nut-error" class="inline-alert inline-alert--error" role="alert" hidden></div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-edit-nut-delete" class="btn btn--danger-ghost">Supprimer</button>
+          <div class="modal-footer-right">
+            <button type="button" class="btn btn--ghost" data-close-modal="modal-nutrition-edit">Annuler</button>
+            <button type="submit" class="btn btn--primary">Enregistrer</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
