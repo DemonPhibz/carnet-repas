@@ -3,6 +3,7 @@
 
   const STORAGE_KEY_CFG = "carnet_repas_github_cfg_v1";
   const STORAGE_KEY_PREFS = "carnet_repas_prefs_v1";
+  const STORAGE_KEY_GEMINI = "carnet_repas_gemini_key_v1";
 
   const DEFAULT_AISLES = [
     "Fruits & légumes",
@@ -109,6 +110,10 @@
     imagePending: new Map(),
     pendingPhotoDataUrl: null,
     pendingPhotoRemoved: false,
+    geminiKey: "",
+    scanPhotoDataUrl: null,
+    scanThumbDataUrl: null,
+    scanAnalysis: null,
   };
 
   // ==================== UTILITAIRES ====================
@@ -206,6 +211,13 @@
       data.checkedShopping = {};
     }
     if (!Array.isArray(data.archives)) data.archives = [];
+    if (!Array.isArray(data.nutritionLog)) data.nutritionLog = [];
+    if (!data.nutritionGoals || typeof data.nutritionGoals !== "object") {
+      data.nutritionGoals = { calories: 2000, proteins: 90 };
+    } else {
+      data.nutritionGoals.calories = Number(data.nutritionGoals.calories) || 2000;
+      data.nutritionGoals.proteins = Number(data.nutritionGoals.proteins) || 90;
+    }
     if (!data.fileUpdatedAt) data.fileUpdatedAt = Date.now();
 
     for (const wk of Object.keys(data.weeks)) {
@@ -248,6 +260,12 @@
       }
     } catch {
       // keep defaults
+    }
+
+    try {
+      state.geminiKey = localStorage.getItem(STORAGE_KEY_GEMINI) || "";
+    } catch {
+      state.geminiKey = "";
     }
   }
 
@@ -424,6 +442,7 @@
     renderPlanning();
     renderRecipes();
     renderShopping();
+    renderNutrition();
     renderArchives();
   }
 
@@ -1371,7 +1390,351 @@
       .join("");
   }
 
-  // ==================== VUE 4 : ARCHIVES ====================
+  // ==================== VUE 4 : NUTRITION (PHOTO IA + SUIVI) ====================
+  function getTodayIsoDate() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function guessMealPeriodByHour() {
+    const h = new Date().getHours();
+    if (h < 11) return "Petit-déj";
+    if (h < 15) return "Midi";
+    if (h < 18) return "Goûter";
+    return "Soir";
+  }
+
+  function formatFrenchDayHeading(isoDate) {
+    const today = getTodayIsoDate();
+    if (isoDate === today) return "Aujourd'hui";
+    const yest = new Date();
+    yest.setDate(yest.getDate() - 1);
+    const yIso = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
+    if (isoDate === yIso) return "Hier";
+    const [yy, mm, dd] = isoDate.split("-").map(Number);
+    if (!yy || !mm || !dd) return isoDate;
+    return capitalize(new Date(yy, mm - 1, dd).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }));
+  }
+
+  function updateGeminiKeyUi() {
+    const hasKey = Boolean(state.geminiKey && state.geminiKey.trim());
+    const pill = $("ai-key-status-pill");
+    const text = $("ai-key-status-text");
+    pill.className = `sync-pill ${hasKey ? "sync-pill--ok" : "sync-pill--local"}`;
+    text.textContent = hasKey ? "IA photo active" : "Clé IA non configurée";
+    $("input-gemini-key").value = state.geminiKey || "";
+    $("btn-clear-gemini-key").hidden = !hasKey;
+    $("nutrition-ai-setup").open = !hasKey;
+  }
+
+  async function analyzeMealPhotoWithGemini(dataUrl, hint = "") {
+    const apiKey = (state.geminiKey || "").trim();
+    if (!apiKey) {
+      throw new Error("Configurez d'abord votre clé Google Gemini gratuite juste au-dessus pour analyser la photo.");
+    }
+
+    const base64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+    const prompt = [
+      "Tu es un diététicien-nutritionniste bienveillant. Analyse cette photo de repas et estime son apport nutritionnel.",
+      hint ? `Précision donnée par l'utilisateur : ${hint}` : "",
+      "Réponds UNIQUEMENT en JSON valide (en français) avec exactement cette structure :",
+      "{",
+      '  "mealName": "Nom court et appétissant du plat",',
+      '  "calories": 550,',
+      '  "caloriesMin": 490,',
+      '  "caloriesMax": 610,',
+      '  "proteins": 32,',
+      '  "carbs": 45,',
+      '  "fat": 20,',
+      '  "confidence": "haute | moyenne | faible",',
+      '  "items": [',
+      '    { "name": "Nom aliment", "portion": "~150 g", "calories": 250, "proteins": 25 }',
+      "  ],",
+      '  "comment": "Une phrase courte et encourageante sur l\'équilibre du plat (protéines, légumes, etc.)."',
+      "}",
+      "Donne des nombres entiers réalistes pour calories, caloriesMin, caloriesMax, proteins, carbs et fat.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+    let lastErr = null;
+
+    for (const model of models) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: "image/jpeg", data: base64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      if (res.status === 404) {
+        lastErr = new Error(`Modèle ${model} indisponible.`);
+        continue;
+      }
+
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = await res.json();
+          detail = errJson?.error?.message || "";
+        } catch {
+          // ignore
+        }
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw new Error("Clé API Gemini invalide ou refusée. Vérifiez la clé dans Google AI Studio.");
+        }
+        if (res.status === 429) {
+          throw new Error("Limite gratuite temporaire atteinte sur Google Gemini. Réessayez dans une minute.");
+        }
+        throw new Error(detail || `Erreur API Gemini (${res.status}).`);
+      }
+
+      const payload = await res.json();
+      const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      const parsed = JSON.parse(cleaned);
+      return {
+        mealName: String(parsed.mealName || "Repas photographié").trim(),
+        calories: Math.max(0, Math.round(Number(parsed.calories) || 0)),
+        caloriesMin: Math.max(0, Math.round(Number(parsed.caloriesMin) || 0)),
+        caloriesMax: Math.max(0, Math.round(Number(parsed.caloriesMax) || 0)),
+        proteins: Math.max(0, Math.round(Number(parsed.proteins) || 0)),
+        carbs: Math.max(0, Math.round(Number(parsed.carbs) || 0)),
+        fat: Math.max(0, Math.round(Number(parsed.fat) || 0)),
+        confidence: String(parsed.confidence || "moyenne"),
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+        comment: String(parsed.comment || "").trim(),
+      };
+    }
+
+    throw lastErr || new Error("Impossible d'analyser la photo pour le moment.");
+  }
+
+  function renderScanResult(analysis) {
+    state.scanAnalysis = analysis;
+    $("result-meal-name").value = analysis.mealName;
+    $("result-meal-period").value = guessMealPeriodByHour();
+    $("result-calories").value = analysis.calories;
+    $("result-proteins").value = analysis.proteins;
+
+    const rangeEl = $("result-calories-range");
+    rangeEl.textContent =
+      analysis.caloriesMin && analysis.caloriesMax
+        ? `Fourchette : ${analysis.caloriesMin} – ${analysis.caloriesMax} kcal`
+        : "";
+    $("result-confidence").textContent = `Confiance : ${analysis.confidence}`;
+
+    const pills = [];
+    if (analysis.carbs) pills.push(`<span class="tag">Glucides ~${escapeHtml(analysis.carbs)} g</span>`);
+    if (analysis.fat) pills.push(`<span class="tag">Lipides ~${escapeHtml(analysis.fat)} g</span>`);
+    $("result-extra-macros").innerHTML = pills.join("");
+
+    const breakdownEl = $("result-breakdown");
+    if (analysis.items && analysis.items.length) {
+      breakdownEl.hidden = false;
+      breakdownEl.innerHTML =
+        `<div class="nutrition-breakdown-title">Détail estimé de l'assiette</div>` +
+        analysis.items
+          .map(
+            (it) => `
+          <div class="nutrition-breakdown-row">
+            <span>${escapeHtml(it.name || "")}${it.portion ? ` <em>(${escapeHtml(it.portion)})</em>` : ""}</span>
+            <span class="nutrition-breakdown-vals">${Math.round(Number(it.calories) || 0)} kcal · ${Math.round(Number(it.proteins) || 0)} g prot</span>
+          </div>`
+          )
+          .join("");
+    } else {
+      breakdownEl.hidden = true;
+      breakdownEl.innerHTML = "";
+    }
+
+    const commentEl = $("result-comment");
+    if (analysis.comment) {
+      commentEl.textContent = analysis.comment;
+      commentEl.hidden = false;
+    } else {
+      commentEl.hidden = true;
+    }
+
+    $("nutrition-result-form").hidden = false;
+  }
+
+  async function runPhotoAnalysis() {
+    if (!state.scanPhotoDataUrl) return;
+    $("nutrition-workspace").hidden = false;
+    $("nutrition-error").hidden = true;
+    $("nutrition-result-form").hidden = true;
+    $("nutrition-loading").hidden = false;
+
+    try {
+      const hint = $("nutrition-hint-input").value.trim();
+      const result = await analyzeMealPhotoWithGemini(state.scanPhotoDataUrl, hint);
+      renderScanResult(result);
+    } catch (err) {
+      $("nutrition-error").textContent = err.message || "Erreur lors de l'analyse photo.";
+      $("nutrition-error").hidden = false;
+      if (!state.geminiKey) {
+        $("nutrition-ai-setup").open = true;
+      }
+    } finally {
+      $("nutrition-loading").hidden = true;
+    }
+  }
+
+  async function handleNutritionPhotoFile(file) {
+    if (!file) return;
+    try {
+      const [analysisUrl, thumbUrl] = await Promise.all([
+        resizeImageFileToDataUrl(file, 1024, 1024),
+        resizeImageFileToDataUrl(file, 480, 320),
+      ]);
+      state.scanPhotoDataUrl = analysisUrl;
+      state.scanThumbDataUrl = thumbUrl;
+      $("nutrition-preview-img").src = analysisUrl;
+      await runPhotoAnalysis();
+    } catch (err) {
+      showToast(err.message || "Impossible de lire cette photo.", "error");
+    }
+  }
+
+  async function hydrateNutritionImages() {
+    const slots = Array.from(document.querySelectorAll("#nutrition-log-list .nutrition-entry-thumb[data-img-key]"));
+    if (!slots.length) return;
+    for (const el of slots) {
+      const key = el.dataset.imgKey;
+      if (!key) continue;
+      const url = await fetchDishImage(key);
+      if (!el.isConnected) continue;
+      if (url) {
+        el.innerHTML = `<img src="${url}" alt="${escapeHtml(el.dataset.mealName || "")}" />`;
+      } else {
+        el.remove();
+      }
+    }
+  }
+
+  function renderNutrition() {
+    updateGeminiKeyUi();
+    const today = getTodayIsoDate();
+    $("nutrition-today-date").textContent = capitalize(
+      new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+    );
+
+    const goals = state.data.nutritionGoals || { calories: 2000, proteins: 90 };
+    $("goal-calories").value = goals.calories;
+    $("goal-proteins").value = goals.proteins;
+
+    const log = state.data.nutritionLog || [];
+    const todayEntries = log.filter((e) => e.date === today);
+    const todayKcal = todayEntries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
+    const todayProt = todayEntries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+
+    const kcalPct = Math.min(100, Math.round((todayKcal / (goals.calories || 2000)) * 100));
+    const protPct = Math.min(100, Math.round((todayProt / (goals.proteins || 90)) * 100));
+
+    $("daily-kcal-label").textContent = `${todayKcal} / ${goals.calories} kcal`;
+    $("daily-kcal-fill").style.width = `${kcalPct}%`;
+    $("daily-prot-label").textContent = `${todayProt} / ${goals.proteins} g`;
+    $("daily-prot-fill").style.width = `${protPct}%`;
+
+    const list = $("nutrition-log-list");
+    if (!log.length) {
+      list.innerHTML = `
+        <div class="empty-state">
+          <h3>Aucun repas analysé pour le moment</h3>
+          <p>Prenez votre prochain plat en photo ci-dessus pour obtenir une estimation des calories et des protéines.</p>
+        </div>
+      `;
+      return;
+    }
+
+    // Regroupe par date décroissante
+    const grouped = new Map();
+    log.forEach((entry) => {
+      const d = entry.date || today;
+      if (!grouped.has(d)) grouped.set(d, []);
+      grouped.get(d).push(entry);
+    });
+
+    const sortedDates = Array.from(grouped.keys()).sort((a, b) => b.localeCompare(a));
+
+    list.innerHTML = sortedDates
+      .map((dateKey) => {
+        const entries = grouped.get(dateKey);
+        const dayKcal = entries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
+        const dayProt = entries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+
+        const cards = entries
+          .map((entry) => {
+            const cachedUrl = entry.imgKey ? state.imageCache.get(entry.imgKey) : null;
+            const canFetch = Boolean(entry.imgKey && state.mode === "github" && !state.imageMissing.has(entry.imgKey));
+            let thumbHtml = "";
+            if (cachedUrl) {
+              thumbHtml = `<div class="nutrition-entry-thumb"><img src="${cachedUrl}" alt="${escapeHtml(entry.name)}" /></div>`;
+            } else if (canFetch) {
+              thumbHtml = `<div class="nutrition-entry-thumb" data-img-key="${escapeHtml(entry.imgKey)}" data-meal-name="${escapeHtml(entry.name)}"></div>`;
+            }
+
+            const itemsSummary = Array.isArray(entry.items) && entry.items.length
+              ? entry.items.map((i) => `${i.name}${i.portion ? ` (${i.portion})` : ""}`).join(" · ")
+              : "";
+
+            return `
+              <article class="nutrition-entry-card">
+                ${thumbHtml}
+                <div class="nutrition-entry-body">
+                  <div class="nutrition-entry-top">
+                    <span class="nutrition-entry-title">${escapeHtml(entry.name)}</span>
+                    <button type="button" class="icon-btn" data-delete-nutrition="${escapeHtml(entry.id)}" title="Supprimer cette entrée" aria-label="Supprimer">✕</button>
+                  </div>
+                  <div class="nutrition-entry-stats">
+                    ${entry.period ? `<span class="tag">${escapeHtml(entry.period)}</span>` : ""}
+                    <span class="badge badge--audience">${escapeHtml(entry.calories)} kcal</span>
+                    <span class="badge badge--perso">${escapeHtml(entry.proteins)} g protéines</span>
+                    ${entry.carbs ? `<span class="tag">G : ${escapeHtml(entry.carbs)} g</span>` : ""}
+                    ${entry.fat ? `<span class="tag">L : ${escapeHtml(entry.fat)} g</span>` : ""}
+                  </div>
+                  ${itemsSummary ? `<div class="nutrition-entry-details">${escapeHtml(itemsSummary)}</div>` : ""}
+                  ${entry.comment ? `<div class="nutrition-entry-details"><em>${escapeHtml(entry.comment)}</em></div>` : ""}
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="nutrition-day-group">
+            <div class="nutrition-day-header">
+              <h3 class="nutrition-day-title">${escapeHtml(formatFrenchDayHeading(dateKey))}</h3>
+              <span class="nutrition-day-totals">${dayKcal} kcal · ${dayProt} g protéines</span>
+            </div>
+            ${cards}
+          </div>
+        `;
+      })
+      .join("");
+
+    hydrateNutritionImages();
+  }
+
+  // ==================== VUE 5 : ARCHIVES ====================
   function renderArchives() {
     const list = $("archives-list");
     const archives = state.data.archives || [];
@@ -2032,6 +2395,179 @@
       }
     });
 
+    // Nutrition (clé Gemini, scan photo, ajout manuel, objectifs, suppression)
+    $("toggle-gemini-visibility").addEventListener("click", () => {
+      const inp = $("input-gemini-key");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+
+    $("btn-save-gemini-key").addEventListener("click", () => {
+      const val = $("input-gemini-key").value.trim();
+      if (!val) {
+        showToast("Collez d'abord votre clé Google Gemini.", "error");
+        return;
+      }
+      state.geminiKey = val;
+      localStorage.setItem(STORAGE_KEY_GEMINI, val);
+      updateGeminiKeyUi();
+      showToast("Clé IA enregistrée sur cet appareil.", "ok");
+    });
+
+    $("btn-clear-gemini-key").addEventListener("click", () => {
+      state.geminiKey = "";
+      localStorage.removeItem(STORAGE_KEY_GEMINI);
+      updateGeminiKeyUi();
+      showToast("Clé IA effacée de cet appareil.");
+    });
+
+    $("nutrition-camera-input").addEventListener("change", (e) => {
+      handleNutritionPhotoFile(e.target.files[0]);
+      e.target.value = "";
+    });
+
+    $("nutrition-gallery-input").addEventListener("change", (e) => {
+      handleNutritionPhotoFile(e.target.files[0]);
+      e.target.value = "";
+    });
+
+    $("btn-reanalyze-photo").addEventListener("click", () => {
+      runPhotoAnalysis();
+    });
+
+    $("btn-reset-scan").addEventListener("click", () => {
+      state.scanPhotoDataUrl = null;
+      state.scanThumbDataUrl = null;
+      state.scanAnalysis = null;
+      $("nutrition-workspace").hidden = true;
+      $("nutrition-result-form").hidden = true;
+      $("nutrition-error").hidden = true;
+      $("nutrition-hint-input").value = "";
+    });
+
+    $("nutrition-result-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const saveBtn = $("btn-save-nutrition-entry");
+      saveBtn.disabled = true;
+      try {
+        const name = $("result-meal-name").value.trim();
+        if (!name) return;
+        const period = $("result-meal-period").value;
+        const calories = Math.max(0, Math.round(Number($("result-calories").value) || 0));
+        const proteins = Math.max(0, Math.round(Number($("result-proteins").value) || 0));
+
+        let imgKey = "";
+        if (state.scanThumbDataUrl) {
+          imgKey = `meal_${Date.now().toString(36)}`;
+          if (state.mode === "github") {
+            saveBtn.textContent = "Envoi de la photo…";
+            await uploadDishImageToGitHub(imgKey, state.scanThumbDataUrl);
+          } else {
+            state.imageCache.set(imgKey, state.scanThumbDataUrl);
+          }
+        }
+
+        const entry = {
+          id: `nut_${Date.now().toString(36)}`,
+          date: getTodayIsoDate(),
+          createdAt: Date.now(),
+          name,
+          period,
+          calories,
+          proteins,
+          carbs: state.scanAnalysis?.carbs || 0,
+          fat: state.scanAnalysis?.fat || 0,
+          items: state.scanAnalysis?.items || [],
+          comment: state.scanAnalysis?.comment || "",
+          imgKey,
+        };
+
+        state.data.nutritionLog.unshift(entry);
+        state.scanPhotoDataUrl = null;
+        state.scanThumbDataUrl = null;
+        state.scanAnalysis = null;
+        $("nutrition-workspace").hidden = true;
+        $("nutrition-result-form").hidden = true;
+        $("nutrition-hint-input").value = "";
+
+        markDirty();
+        renderNutrition();
+        showToast("Repas enregistré dans votre suivi du jour.", "ok");
+      } catch (err) {
+        showToast(err.message || "Erreur lors de l'enregistrement.", "error");
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Enregistrer dans mon suivi du jour";
+      }
+    });
+
+    $("btn-toggle-manual-nutrition").addEventListener("click", () => {
+      const form = $("nutrition-manual-form");
+      form.hidden = !form.hidden;
+      if (!form.hidden) {
+        $("manual-meal-period").value = guessMealPeriodByHour();
+        $("manual-meal-name").focus();
+      }
+    });
+
+    $("nutrition-manual-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = $("manual-meal-name").value.trim();
+      if (!name) return;
+      const period = $("manual-meal-period").value;
+      const calories = Math.max(0, Math.round(Number($("manual-calories").value) || 0));
+      const proteins = Math.max(0, Math.round(Number($("manual-proteins").value) || 0));
+
+      state.data.nutritionLog.unshift({
+        id: `nut_${Date.now().toString(36)}`,
+        date: getTodayIsoDate(),
+        createdAt: Date.now(),
+        name,
+        period,
+        calories,
+        proteins,
+        carbs: 0,
+        fat: 0,
+        items: [],
+        comment: "",
+        imgKey: "",
+      });
+
+      $("manual-meal-name").value = "";
+      $("manual-calories").value = "";
+      $("manual-proteins").value = "";
+      $("nutrition-manual-form").hidden = true;
+
+      markDirty();
+      renderNutrition();
+      showToast("Repas ajouté au suivi du jour.", "ok");
+    });
+
+    $("btn-toggle-goals").addEventListener("click", () => {
+      $("nutrition-goals-form").hidden = !$("nutrition-goals-form").hidden;
+    });
+
+    $("nutrition-goals-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const cal = Math.max(800, Math.round(Number($("goal-calories").value) || 2000));
+      const prot = Math.max(20, Math.round(Number($("goal-proteins").value) || 90));
+      state.data.nutritionGoals = { calories: cal, proteins: prot };
+      $("nutrition-goals-form").hidden = true;
+      markDirty();
+      renderNutrition();
+      showToast("Objectifs mis à jour.", "ok");
+    });
+
+    $("nutrition-log-list").addEventListener("click", (e) => {
+      const delBtn = e.target.closest("[data-delete-nutrition]");
+      if (!delBtn) return;
+      if (!confirm("Supprimer ce repas de votre suivi nutrition ?")) return;
+      const id = delBtn.dataset.deleteNutrition;
+      state.data.nutritionLog = (state.data.nutritionLog || []).filter((item) => item.id !== id);
+      markDirty();
+      renderNutrition();
+      showToast("Entrée supprimée.");
+    });
+
     // Archives
     $("btn-export-json").addEventListener("click", downloadBackupJson);
 
@@ -2077,9 +2613,11 @@
     });
 
     $("btn-disconnect").addEventListener("click", () => {
-      if (!confirm("Effacer le jeton GitHub de cet appareil et verrouiller le carnet ?")) return;
+      if (!confirm("Effacer le jeton GitHub et la clé IA de cet appareil et verrouiller le carnet ?")) return;
       clearTimeout(state.saveTimer);
       clearSavedConfig();
+      localStorage.removeItem(STORAGE_KEY_GEMINI);
+      state.geminiKey = "";
       state.data = null;
       state.dirty = false;
       state.imageCache.clear();
