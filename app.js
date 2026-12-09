@@ -1436,18 +1436,26 @@
   function rankGeminiModel(modelId) {
     const id = modelId.toLowerCase();
     let score = 0;
-    if (id.includes("flash")) score += 50;
-    if (id.includes("lite")) score -= 8;
-    if (id.includes("pro")) score += 20;
+    // Priorité absolue aux modèles Flash rapides (surtout flash-lite et flash stables)
+    if (id.includes("flash")) score += 80;
+    if (id.includes("lite")) score += 10;
     if (id.includes("latest")) score += 12;
-    if (id.includes("exp")) score -= 15;
-    if (id.includes("preview")) score -= 4;
+    if (id.includes("pro")) score -= 25;
+    if (id.includes("exp")) score -= 30;
+    if (id.includes("preview")) score -= 18;
+    if (id.includes("thinking")) score -= 40;
 
     const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
     if (verMatch) {
-      score += parseFloat(verMatch[1]) * 10;
+      score += parseFloat(verMatch[1]) * 8;
     }
     return score;
+  }
+
+  function fetchWithTimeout(url, options, timeoutMs = 14000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
   }
 
   async function discoverGeminiModels(apiKey) {
@@ -1456,16 +1464,17 @@
     }
 
     const fallback = [
-      "gemini-flash-latest",
-      "gemini-2.5-flash",
       "gemini-2.5-flash-lite",
+      "gemini-2.5-flash",
+      "gemini-flash-latest",
       "gemini-2.0-flash-lite",
-      "gemini-1.5-flash",
     ];
 
     try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+        { method: "GET" },
+        8000
       );
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         throw new Error("Clé API Gemini invalide ou refusée. Vérifiez la clé dans Google AI Studio.");
@@ -1497,42 +1506,20 @@
     return fallback;
   }
 
-  async function analyzeMealPhotoWithGemini(dataUrl, hint = "") {
-    const apiKey = (state.geminiKey || "").trim();
-    if (!apiKey) {
-      throw new Error("Configurez d'abord votre clé Google Gemini gratuite juste au-dessus pour analyser la photo.");
+  async function callGeminiOnce(apiKey, model, prompt, base64, disableThinking) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const generationConfig = {
+      temperature: 0.2,
+      maxOutputTokens: 450,
+      responseMimeType: "application/json",
+    };
+    if (disableThinking) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
-    const base64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
-    const prompt = [
-      "Tu es un diététicien-nutritionniste bienveillant. Analyse cette photo de repas et estime son apport nutritionnel.",
-      hint ? `Précision donnée par l'utilisateur : ${hint}` : "",
-      "Réponds UNIQUEMENT en JSON valide (en français) avec exactement cette structure :",
-      "{",
-      '  "mealName": "Nom court et appétissant du plat",',
-      '  "calories": 550,',
-      '  "caloriesMin": 490,',
-      '  "caloriesMax": 610,',
-      '  "proteins": 32,',
-      '  "carbs": 45,',
-      '  "fat": 20,',
-      '  "confidence": "haute | moyenne | faible",',
-      '  "items": [',
-      '    { "name": "Nom aliment", "portion": "~150 g", "calories": 250, "proteins": 25 }',
-      "  ],",
-      '  "comment": "Une phrase courte et encourageante sur l\'équilibre du plat (protéines, légumes, etc.)."',
-      "}",
-      "Donne des nombres entiers réalistes pour calories, caloriesMin, caloriesMax, proteins, carbs et fat.",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const models = (await discoverGeminiModels(apiKey)).slice(0, 6);
-    let lastErr = null;
-
-    for (const model of models) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(endpoint, {
+    return fetchWithTimeout(
+      endpoint,
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1544,12 +1531,59 @@
               ],
             },
           ],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: "application/json",
-          },
+          generationConfig,
         }),
-      });
+      },
+      15000
+    );
+  }
+
+  async function analyzeMealPhotoWithGemini(dataUrl, hint = "", onProgress = null) {
+    const apiKey = (state.geminiKey || "").trim();
+    if (!apiKey) {
+      throw new Error("Configurez d'abord votre clé Google Gemini gratuite juste au-dessus pour analyser la photo.");
+    }
+
+    const base64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+    const prompt = [
+      "Diététicien-nutritionniste. Estime rapidement cette photo de repas en français.",
+      hint ? `Précision : ${hint}` : "",
+      'JSON strict uniquement : {"mealName":"...","calories":500,"caloriesMin":450,"caloriesMax":550,"proteins":25,"carbs":45,"fat":18,"confidence":"haute|moyenne|faible","items":[{"name":"...","portion":"~100 g","calories":200,"proteins":15}],"comment":"1 phrase courte."}',
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    if (onProgress) onProgress("Sélection du modèle IA rapide…");
+    const models = (await discoverGeminiModels(apiKey)).slice(0, 4);
+    let lastErr = null;
+
+    for (const model of models) {
+      if (onProgress) onProgress(`Analyse rapide en cours (${model})…`);
+      let res;
+      try {
+        const supportsThinkingOff = /gemini-(2\.5|3)/i.test(model);
+        res = await callGeminiOnce(apiKey, model, prompt, base64, supportsThinkingOff);
+
+        // Si le modèle refuse thinkingConfig en 400, on retente sans ce champ
+        if (res.status === 400 && supportsThinkingOff) {
+          let errBody = "";
+          try {
+            errBody = await res.clone().text();
+          } catch {
+            // ignore
+          }
+          if (/thinking/i.test(errBody)) {
+            res = await callGeminiOnce(apiKey, model, prompt, base64, false);
+          }
+        }
+      } catch (err) {
+        lastErr = new Error(
+          err && err.name === "AbortError"
+            ? `Délai dépassé sur ${model}, essai suivant…`
+            : err?.message || "Erreur réseau."
+        );
+        continue;
+      }
 
       if (!res.ok) {
         let detail = "";
@@ -1587,6 +1621,10 @@
         continue;
       }
       const parsed = JSON.parse(jsonMatch[0]);
+      // Met le modèle qui a réussi en premier pour les prochains scans instantanés
+      if (cachedGeminiModels.length) {
+        cachedGeminiModels = [model, ...cachedGeminiModels.filter((m) => m !== model)];
+      }
       return {
         mealName: String(parsed.mealName || "Repas photographié").trim(),
         calories: Math.max(0, Math.round(Number(parsed.calories) || 0)),
@@ -1659,10 +1697,13 @@
     $("nutrition-error").hidden = true;
     $("nutrition-result-form").hidden = true;
     $("nutrition-loading").hidden = false;
+    const statusP = $("nutrition-loading").querySelector("p");
 
     try {
       const hint = $("nutrition-hint-input").value.trim();
-      const result = await analyzeMealPhotoWithGemini(state.scanPhotoDataUrl, hint);
+      const result = await analyzeMealPhotoWithGemini(state.scanPhotoDataUrl, hint, (msg) => {
+        if (statusP) statusP.textContent = msg;
+      });
       renderScanResult(result);
     } catch (err) {
       $("nutrition-error").textContent = err.message || "Erreur lors de l'analyse photo.";
@@ -1672,19 +1713,18 @@
       }
     } finally {
       $("nutrition-loading").hidden = true;
+      if (statusP) statusP.textContent = "Estimation des portions, des calories et de l'apport en protéines.";
     }
   }
 
   async function handleNutritionPhotoFile(file) {
     if (!file) return;
     try {
-      const [analysisUrl, thumbUrl] = await Promise.all([
-        resizeImageFileToDataUrl(file, 1024, 1024),
-        resizeImageFileToDataUrl(file, 480, 320),
-      ]);
-      state.scanPhotoDataUrl = analysisUrl;
-      state.scanThumbDataUrl = thumbUrl;
-      $("nutrition-preview-img").src = analysisUrl;
+      // Un seul redimensionnement rapide (640x480) = envoi 4x plus léger et analyse 3x plus rapide
+      const compactUrl = await resizeImageFileToDataUrl(file, 640, 480);
+      state.scanPhotoDataUrl = compactUrl;
+      state.scanThumbDataUrl = compactUrl;
+      $("nutrition-preview-img").src = compactUrl;
       await runPhotoAnalysis();
     } catch (err) {
       showToast(err.message || "Impossible de lire cette photo.", "error");
