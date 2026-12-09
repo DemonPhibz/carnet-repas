@@ -1430,6 +1430,73 @@
     $("nutrition-ai-setup").open = !hasKey;
   }
 
+  let cachedGeminiModelsKey = "";
+  let cachedGeminiModels = [];
+
+  function rankGeminiModel(modelId) {
+    const id = modelId.toLowerCase();
+    let score = 0;
+    if (id.includes("flash")) score += 50;
+    if (id.includes("lite")) score -= 8;
+    if (id.includes("pro")) score += 20;
+    if (id.includes("latest")) score += 12;
+    if (id.includes("exp")) score -= 15;
+    if (id.includes("preview")) score -= 4;
+
+    const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
+    if (verMatch) {
+      score += parseFloat(verMatch[1]) * 10;
+    }
+    return score;
+  }
+
+  async function discoverGeminiModels(apiKey) {
+    if (cachedGeminiModelsKey === apiKey && cachedGeminiModels.length) {
+      return cachedGeminiModels;
+    }
+
+    const fallback = [
+      "gemini-flash-latest",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.0-flash-lite",
+      "gemini-1.5-flash",
+    ];
+
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`
+      );
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        throw new Error("Clé API Gemini invalide ou refusée. Vérifiez la clé dans Google AI Studio.");
+      }
+      if (!res.ok) return fallback;
+
+      const data = await res.json();
+      const models = (data.models || [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => String(m.name || "").replace(/^models\//, ""))
+        .filter((id) => /^gemini-/i.test(id))
+        .filter(
+          (id) =>
+            !/(embed|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|learnlm|image-generation|nano-banana)/i.test(
+              id
+            )
+        )
+        .sort((a, b) => rankGeminiModel(b) - rankGeminiModel(a));
+
+      if (models.length) {
+        cachedGeminiModelsKey = apiKey;
+        cachedGeminiModels = models;
+        return models;
+      }
+    } catch (err) {
+      if (err && /invalide|refusée/i.test(err.message)) throw err;
+    }
+
+    return fallback;
+  }
+
   async function analyzeMealPhotoWithGemini(dataUrl, hint = "") {
     const apiKey = (state.geminiKey || "").trim();
     if (!apiKey) {
@@ -1460,11 +1527,11 @@
       .filter(Boolean)
       .join("\n");
 
-    const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+    const models = (await discoverGeminiModels(apiKey)).slice(0, 6);
     let lastErr = null;
 
     for (const model of models) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1473,7 +1540,7 @@
             {
               parts: [
                 { text: prompt },
-                { inline_data: { mime_type: "image/jpeg", data: base64 } },
+                { inlineData: { mimeType: "image/jpeg", data: base64 } },
               ],
             },
           ],
@@ -1484,11 +1551,6 @@
         }),
       });
 
-      if (res.status === 404) {
-        lastErr = new Error(`Modèle ${model} indisponible.`);
-        continue;
-      }
-
       if (!res.ok) {
         let detail = "";
         try {
@@ -1497,19 +1559,34 @@
         } catch {
           // ignore
         }
-        if (res.status === 400 || res.status === 401 || res.status === 403) {
+
+        if (res.status === 401 || res.status === 403) {
           throw new Error("Clé API Gemini invalide ou refusée. Vérifiez la clé dans Google AI Studio.");
         }
-        if (res.status === 429) {
-          throw new Error("Limite gratuite temporaire atteinte sur Google Gemini. Réessayez dans une minute.");
+        if (res.status === 404 || res.status === 429 || res.status === 503) {
+          lastErr = new Error(
+            res.status === 429
+              ? "Limite gratuite temporaire atteinte sur Google Gemini. Réessayez dans une minute."
+              : detail || `Modèle ${model} indisponible.`
+          );
+          continue;
         }
-        throw new Error(detail || `Erreur API Gemini (${res.status}).`);
+        if (res.status === 400 && /API key/i.test(detail)) {
+          throw new Error("Clé API Gemini invalide. Vérifiez que vous avez bien copié toute la clé.");
+        }
+        lastErr = new Error(detail || `Erreur API Gemini (${res.status}).`);
+        continue;
       }
 
       const payload = await res.json();
       const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
       const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const parsed = JSON.parse(cleaned);
+      const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        lastErr = new Error("Réponse inattendue de l'IA, nouvelle tentative…");
+        continue;
+      }
+      const parsed = JSON.parse(jsonMatch[0]);
       return {
         mealName: String(parsed.mealName || "Repas photographié").trim(),
         calories: Math.max(0, Math.round(Number(parsed.calories) || 0)),
