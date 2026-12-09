@@ -1539,7 +1539,7 @@
   }
 
   async function analyzeMealPhotoWithGemini(dataUrl, hint = "", onProgress = null) {
-    const apiKey = (state.geminiKey || "").trim();
+    const apiKey = (state.geminiKey || "").replace(/\s+/g, "");
     if (!apiKey) {
       throw new Error("Configurez d'abord votre clé Google Gemini gratuite juste au-dessus pour analyser la photo.");
     }
@@ -1577,11 +1577,16 @@
           }
         }
       } catch (err) {
-        lastErr = new Error(
-          err && err.name === "AbortError"
-            ? `Délai dépassé sur ${model}, essai suivant…`
-            : err?.message || "Erreur réseau."
-        );
+        const msg = err?.message || "";
+        if (err && err.name === "AbortError") {
+          lastErr = new Error(`Délai dépassé sur ${model}. Appuyez sur « Réanalyser la photo ».`);
+        } else if (/failed to fetch|load failed|networkerror/i.test(msg)) {
+          lastErr = new Error(
+            "Connexion interrompue pendant l'envoi vers Google Gemini. Restez sur la page quelques secondes pendant l'analyse et réessayez."
+          );
+        } else {
+          lastErr = new Error(msg || "Erreur réseau.");
+        }
         continue;
       }
 
@@ -2519,12 +2524,14 @@
     });
 
     $("btn-save-gemini-key").addEventListener("click", () => {
-      const val = $("input-gemini-key").value.trim();
+      const val = $("input-gemini-key").value.replace(/\s+/g, "");
       if (!val) {
         showToast("Collez d'abord votre clé Google Gemini.", "error");
         return;
       }
       state.geminiKey = val;
+      cachedGeminiModelsKey = "";
+      cachedGeminiModels = [];
       localStorage.setItem(STORAGE_KEY_GEMINI, val);
       updateGeminiKeyUi();
       showToast("Clé IA enregistrée sur cet appareil.", "ok");
