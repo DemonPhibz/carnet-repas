@@ -1073,14 +1073,15 @@
     const models = (await discoverGeminiModels(apiKey)).slice(0, 3);
     for (const model of models) {
       try {
-        const supportsThinkingOff = /gemini-(2\.5|3)/i.test(model);
-        let res = await callGeminiOnce(apiKey, model, prompt, null, supportsThinkingOff);
-        if (res.status === 400 && supportsThinkingOff) {
+        const useFastThinking = /gemini-(2\.5|3|4)/i.test(model);
+        let res = await callGeminiOnce(apiKey, model, prompt, null, useFastThinking);
+        if (res.status === 400 && useFastThinking) {
           res = await callGeminiOnce(apiKey, model, prompt, null, false);
         }
         if (!res.ok) continue;
         const payload = await res.json();
-        const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const parts = payload?.candidates?.[0]?.content?.parts || [];
+        const rawText = parts.filter((p) => p && !p.thought && p.text).map((p) => p.text).join("\n");
         const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
         const match = cleaned.match(/\{[\s\S]*\}/);
         if (!match) continue;
@@ -2012,18 +2013,20 @@
   function rankGeminiModel(modelId) {
     const id = modelId.toLowerCase();
     let score = 0;
-    // Priorité absolue aux modèles Flash rapides (surtout flash-lite et flash stables)
+    // Priorité absolue aux modèles Flash-Lite gratuits et rapides, puis Flash stables et Gemini 4 Hydrogen
     if (id.includes("flash")) score += 80;
-    if (id.includes("lite")) score += 10;
-    if (id.includes("latest")) score += 12;
-    if (id.includes("pro")) score -= 25;
+    if (id.includes("lite")) score += 30;
+    if (id.includes("hydrogen")) score += 75;
+    if (id.includes("latest")) score += 10;
+    if (id.includes("pro")) score -= 35;
+    if (/(neon|carbon|argon)/i.test(id)) score -= 60;
     if (id.includes("exp")) score -= 30;
     if (id.includes("preview")) score -= 18;
-    if (id.includes("thinking")) score -= 40;
+    if (id.includes("thinking")) score -= 45;
 
     const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
     if (verMatch) {
-      score += parseFloat(verMatch[1]) * 8;
+      score += parseFloat(verMatch[1]) * 6;
     }
     return score;
   }
@@ -2040,17 +2043,18 @@
     }
 
     const fallback = [
-      "gemini-2.5-flash-lite",
-      "gemini-2.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-4-hydrogen",
       "gemini-flash-latest",
-      "gemini-2.0-flash-lite",
     ];
 
     try {
       const res = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
         { method: "GET" },
-        8000
+        10000
       );
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         throw new Error("Clé API Gemini invalide ou refusée. Vérifiez la clé dans Google AI Studio.");
@@ -2064,7 +2068,7 @@
         .filter((id) => /^gemini-/i.test(id))
         .filter(
           (id) =>
-            !/(embed|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|learnlm|image-generation|nano-banana)/i.test(
+            !/(embed|aqa|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|learnlm|image-generation|-image\b|nano-banana)/i.test(
               id
             )
         )
@@ -2082,15 +2086,25 @@
     return fallback;
   }
 
-  async function callGeminiOnce(apiKey, model, prompt, base64OrNull, disableThinking) {
+  async function callGeminiOnce(apiKey, model, prompt, base64OrNull, useFastThinking) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const isGen3Or4 = /gemini-(3|4)/i.test(model);
+    const isGen25 = /gemini-2\.5/i.test(model);
+
     const generationConfig = {
-      temperature: 0.2,
-      maxOutputTokens: 450,
+      maxOutputTokens: 1500,
       responseMimeType: "application/json",
     };
-    if (disableThinking) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    if (!isGen3Or4) {
+      generationConfig.temperature = 0.2;
+    }
+    if (useFastThinking) {
+      if (isGen3Or4) {
+        // Gemini 3.x (dont 3.8 Flash) et Gemini 4 Hydrogen utilisent thinkingLevel ("LOW"), pas thinkingBudget
+        generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
+      } else if (isGen25) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
     }
 
     const parts = [{ text: prompt }];
@@ -2108,7 +2122,7 @@
           generationConfig,
         }),
       },
-      15000
+      28000
     );
   }
 
@@ -2164,17 +2178,17 @@
     const prompt = promptLines.join("\n");
 
     if (onProgress) onProgress("Sélection du modèle IA rapide…");
-    const models = (await discoverGeminiModels(apiKey)).slice(0, 4);
+    const models = (await discoverGeminiModels(apiKey)).slice(0, 5);
     let lastErr = null;
 
     for (const model of models) {
       if (onProgress) onProgress(`Calcul en cours (${model})…`);
       let res;
       try {
-        const supportsThinkingOff = /gemini-(2\.5|3)/i.test(model);
-        res = await callGeminiOnce(apiKey, model, prompt, base64, supportsThinkingOff);
+        const useFastThinking = /gemini-(2\.5|3|4)/i.test(model);
+        res = await callGeminiOnce(apiKey, model, prompt, base64, useFastThinking);
 
-        if (res.status === 400 && supportsThinkingOff) {
+        if (res.status === 400 && useFastThinking) {
           let errBody = "";
           try {
             errBody = await res.clone().text();
@@ -2227,7 +2241,8 @@
       }
 
       const payload = await res.json();
-      const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parts = payload?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts.filter((p) => p && !p.thought && p.text).map((p) => p.text).join("\n");
       const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
       const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
       if (!jsonMatch) {
