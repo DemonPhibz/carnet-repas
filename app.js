@@ -109,6 +109,7 @@
     imageMissing: new Set(),
     imagePending: new Map(),
     pendingPhotoDataUrl: null,
+    pendingPhotoUrl: null,
     pendingPhotoRemoved: false,
     geminiKey: "",
     scanPhotoDataUrl: null,
@@ -569,6 +570,12 @@
           } else if (canFetch) {
             thumbHtml = `
               <div class="meal-thumb meal-thumb--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}"></div>
+            `;
+          } else if (dish.imgUrl) {
+            thumbHtml = `
+              <div class="meal-thumb has-photo">
+                <img class="meal-thumb-img" src="${escapeHtml(dish.imgUrl)}" alt="${escapeHtml(dish.name)}" loading="lazy" referrerpolicy="no-referrer" />
+              </div>
             `;
           }
 
@@ -1060,7 +1067,7 @@
       "Tu es un assistant cuisine français. À partir de cette description de repas, crée une fiche recette structurée.",
       `Description : "${description}"`,
       `Rayons autorisés pour aisle : ${DEFAULT_AISLES.join(", ")}.`,
-      'Réponds UNIQUEMENT en JSON strict : {"name":"Nom propre du plat","notes":"1 courte phrase gourmande ou astuce","time":25,"tags":["rapide"],"ingredients":[{"name":"Ingrédient","qty":"200 g","aisle":"Fruits & légumes"}]}',
+      'Réponds UNIQUEMENT en JSON strict : {"name":"Nom propre du plat","notes":"1 courte phrase gourmande ou astuce","time":25,"tags":["rapide"],"photoQuery":"3 to 5 English words for a food photo search","ingredients":[{"name":"Ingrédient","qty":"200 g","aisle":"Fruits & légumes"}]}',
     ].join("\n");
 
     const models = (await discoverGeminiModels(apiKey)).slice(0, 3);
@@ -1083,6 +1090,7 @@
           notes: String(parsed.notes || "").trim(),
           time: Math.max(5, Math.min(240, Math.round(Number(parsed.time) || 25))),
           tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 4) : [],
+          photoQuery: String(parsed.photoQuery || "").trim(),
           ingredients: Array.isArray(parsed.ingredients)
             ? parsed.ingredients
                 .filter((i) => i && i.name)
@@ -1100,63 +1108,315 @@
     return null;
   }
 
-  async function generateDishPhotoWithGemini(dishName, description) {
-    const apiKey = (state.geminiKey || "").replace(/\s+/g, "");
-    if (!apiKey) return null;
+  // ==================== RECHERCHE AUTOMATIQUE DE VRAIES PHOTOS CULINAIRES ====================
+  const FOOD_PHRASES_FR_EN = [
+    ["patate douce", "sweet potato"],
+    ["pomme de terre", "potato"],
+    ["haricot vert", "green beans"],
+    ["petit poi", "green peas"],
+    ["pois chiche", "chickpea"],
+    ["chou fleur", "cauliflower"],
+    ["croque monsieur", "croque monsieur"],
+    ["hachis parmentier", "shepherds pie"],
+    ["pot au feu", "beef stew"],
+    ["salade verte", "green salad"],
+    ["pate", "pasta"],
+    ["viande hachee", "ground beef"],
+    ["steak hache", "beef burger"],
+    ["filet mignon", "pork tenderloin"],
+    ["magret", "duck breast"],
+    ["cabillaud", "cod fish"],
+    ["colin", "white fish"],
+  ];
 
-    const imageModels = [
-      "gemini-2.5-flash-image",
-      "gemini-2.5-flash-image-preview",
-      "gemini-2.0-flash-exp-image-generation",
-    ];
-    const prompt = `Editorial French home-cooking food photography of ${dishName} (${description}), served on a handmade matte pastel seafoam-white ceramic plate on a bright airy light linen table, soft natural morning daylight, appetizing fresh textures, clean minimalist styling, no text, no watermark.`;
+  const FOOD_WORDS_FR_EN = {
+    brocoli: "broccoli",
+    viande: "steak",
+    boeuf: "beef",
+    porc: "pork",
+    poulet: "chicken",
+    dinde: "turkey",
+    veau: "veal",
+    agneau: "lamb",
+    jambon: "ham",
+    lardon: "bacon",
+    saucisse: "sausage",
+    saumon: "salmon",
+    thon: "tuna",
+    crevette: "shrimp",
+    poisson: "fish",
+    oeuf: "eggs",
+    omelette: "omelette",
+    quiche: "quiche",
+    tarte: "savory tart",
+    pizza: "pizza",
+    burger: "burger",
+    salade: "salad",
+    soupe: "soup",
+    veloute: "cream soup",
+    gratin: "gratin",
+    lasagne: "lasagna",
+    risotto: "risotto",
+    riz: "rice",
+    semoule: "couscous",
+    couscous: "couscous",
+    lentille: "lentils",
+    curry: "curry",
+    wok: "stir fry",
+    wrap: "wrap",
+    tortilla: "tortilla",
+    taco: "tacos",
+    crepe: "crepe",
+    galette: "buckwheat crepe",
+    gaufre: "waffle",
+    gnocchi: "gnocchi",
+    puree: "mashed potatoes",
+    frite: "fries",
+    courgette: "zucchini",
+    carotte: "carrot",
+    tomate: "tomato",
+    poireau: "leek",
+    epinard: "spinach",
+    champignon: "mushroom",
+    aubergine: "eggplant",
+    poivron: "bell pepper",
+    avocat: "avocado",
+    oignon: "onion",
+    legume: "vegetables",
+    fromage: "cheese",
+    chevre: "goat cheese",
+    mozza: "mozzarella",
+    mozzarella: "mozzarella",
+    pesto: "pesto",
+    bolognaise: "bolognese",
+    carbonara: "carbonara",
+    ratatouille: "ratatouille",
+    blanquette: "stew",
+    tartiflette: "tartiflette",
+    raclette: "raclette",
+    chili: "chili con carne",
+    bowl: "bowl",
+    poke: "poke bowl",
+    nouille: "noodles",
+    ramen: "ramen",
+    pad: "pad thai",
+    polenta: "polenta",
+    taboule: "tabbouleh",
+    sandwich: "sandwich",
+    panini: "panini",
+    roti: "roast",
+    poelee: "pan fried",
+  };
 
-    for (const model of imageModels) {
+  const FOOD_STOP_WORDS = new Set([
+    "de", "du", "des", "la", "le", "les", "et", "au", "aux", "avec", "sans",
+    "a", "un", "une", "en", "sur", "maison", "congel", "congele", "congelee",
+    "surgele", "frais", "fraiche", "plat", "repas", "midi", "soir", "plus",
+  ]);
+
+  function translateDishToEnglishKeywords(text) {
+    let cleaned = normalizeText(text)
+      .replace(/[+/&,()[\]'"’.:;!?-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) return [];
+
+    // Normalise les pluriels simples sur les expressions composées
+    const found = [];
+    for (const [frPhrase, enPhrase] of FOOD_PHRASES_FR_EN) {
+      const pattern = new RegExp(`\\b${frPhrase.replace(/\s+/g, "[sx]?\\s+")}[sx]?\\b`, "g");
+      if (pattern.test(cleaned)) {
+        found.push(enPhrase);
+        cleaned = cleaned.replace(pattern, " ");
+      }
+    }
+
+    const tokens = cleaned.split(/\s+/).filter((w) => w.length >= 2 && !FOOD_STOP_WORDS.has(w));
+    for (const tok of tokens) {
+      const stemSimple = tok.replace(/[sx]$/, "");
+      if (FOOD_WORDS_FR_EN[tok]) {
+        found.push(FOOD_WORDS_FR_EN[tok]);
+      } else if (FOOD_WORDS_FR_EN[stemSimple]) {
+        found.push(FOOD_WORDS_FR_EN[stemSimple]);
+      } else if (/^[a-z]{3,}$/.test(tok)) {
+        found.push(tok);
+      }
+    }
+    return Array.from(new Set(found));
+  }
+
+  function buildFoodPhotoQueries(dishName, description = "", aiQuery = "") {
+    const queries = [];
+    if (aiQuery && aiQuery.trim()) {
+      queries.push(aiQuery.trim());
+    }
+    const enTerms = translateDishToEnglishKeywords(`${dishName} ${description}`);
+    if (enTerms.length >= 3) {
+      queries.push(`${enTerms.slice(0, 3).join(" ")} plate`);
+      queries.push(`${enTerms.slice(0, 2).join(" ")} food`);
+      queries.push(`${enTerms[0]} ${enTerms[2]} meal`);
+    } else if (enTerms.length === 2) {
+      queries.push(`${enTerms.join(" ")} dish`);
+      queries.push(`${enTerms[0]} meal`);
+    } else if (enTerms.length === 1) {
+      queries.push(`${enTerms[0]} dish food`);
+    }
+    const cleanFr = String(dishName || description || "")
+      .replace(/[+/&,()[\]]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleanFr) {
+      queries.push(`${cleanFr} plat`);
+    }
+    return Array.from(new Set(queries.filter(Boolean)));
+  }
+
+  async function searchOpenverseFoodPhotos(query, limit = 6) {
+    try {
+      const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&category=photograph&aspect_ratio=wide&page_size=12`;
+      const res = await fetchWithTimeout(url, { method: "GET" }, 7000);
+      if (!res.ok) return [];
+      const data = await res.json();
+      const items = Array.isArray(data.results) ? data.results : [];
+      const badTitle = /\b(logo|icon|map|diagram|flag|portrait|building|sign|chart|poster|menu|restaurant exterior)\b/i;
+      const out = [];
+      for (const item of items) {
+        if (!item || item.mature) continue;
+        const imgUrl = item.thumbnail || item.url;
+        if (!imgUrl || !/^https:\/\//i.test(imgUrl)) continue;
+        if (/\.(svg|gif|tif|tiff)(\?|$)/i.test(item.url || "")) continue;
+        if (item.width && item.width < 300) continue;
+        if (item.title && badTitle.test(item.title)) continue;
+        out.push({ url: imgUrl, title: item.title || query, source: "openverse" });
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async function searchWikimediaFoodPhotos(query, limit = 6) {
+    try {
+      const url =
+        `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=12` +
+        `&gsrsearch=${encodeURIComponent(`${query} filetype:bitmap`)}` +
+        `&prop=imageinfo&iiprop=url|mime|dimensions&iiurlwidth=720&format=json&origin=*`;
+      const res = await fetchWithTimeout(url, { method: "GET" }, 7000);
+      if (!res.ok) return [];
+      const data = await res.json();
+      const pagesObj = data?.query?.pages;
+      if (!pagesObj) return [];
+      const pages = Object.values(pagesObj).sort((a, b) => (a.index || 999) - (b.index || 999));
+      const badName = /\b(logo|icon|map|diagram|flag|coat_of_arms|portrait|building|street|sign|supermarket|market_stall|farm|field|plant|flower|seed)\b/i;
+      const out = [];
+      for (const page of pages) {
+        const info = page?.imageinfo?.[0];
+        if (!info) continue;
+        if (!/^image\/(jpeg|png|webp)$/i.test(info.mime || "")) continue;
+        const thumb = info.thumburl || info.url;
+        if (!thumb || !/^https:\/\//i.test(thumb)) continue;
+        if (info.width && info.height && (info.width < 320 || info.width < info.height * 0.7)) continue;
+        if (badName.test(page.title || "")) continue;
+        out.push({ url: thumb, title: (page.title || "").replace(/^File:/i, ""), source: "wikimedia" });
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async function searchMealDbFoodPhotos(dishName, description = "", limit = 4) {
+    const terms = translateDishToEnglishKeywords(`${dishName} ${description}`);
+    const candidates = terms.slice(0, 2);
+    const out = [];
+    for (const term of candidates) {
+      const keyword = term.split(" ")[0];
+      if (!keyword || keyword.length < 3) continue;
       try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
         const res = await fetchWithTimeout(
-          endpoint,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-            }),
-          },
-          18000
+          `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(keyword)}`,
+          { method: "GET" },
+          5000
         );
         if (!res.ok) continue;
-        const payload = await res.json();
-        const parts = payload?.candidates?.[0]?.content?.parts || [];
-        const imgPart = parts.find((p) => p.inlineData && p.inlineData.data);
-        if (!imgPart) continue;
-        const mime = imgPart.inlineData.mimeType || "image/png";
-        const rawDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
-
-        // Redimensionne proprement en 720x480 JPEG optimisé
-        const resized = await new Promise((resolve, reject) => {
-          const img = new Image();
-          img.onerror = () => reject(new Error("Image IA illisible"));
-          img.onload = () => {
-            const canvas = document.createElement("canvas");
-            const targetW = 720;
-            const targetH = 480;
-            canvas.width = targetW;
-            canvas.height = targetH;
-            const ctx = canvas.getContext("2d");
-            const scale = Math.max(targetW / img.width, targetH / img.height);
-            const w = img.width * scale;
-            const h = img.height * scale;
-            ctx.drawImage(img, (targetW - w) / 2, (targetH - h) / 2, w, h);
-            resolve(canvas.toDataURL("image/jpeg", 0.82));
-          };
-          img.src = rawDataUrl;
-        });
-        return resized;
+        const data = await res.json();
+        const meals = Array.isArray(data.meals) ? data.meals : [];
+        for (const m of meals) {
+          if (m && m.strMealThumb && /^https:\/\//i.test(m.strMealThumb)) {
+            out.push({ url: m.strMealThumb, title: m.strMeal || term, source: "themealdb" });
+            if (out.length >= limit) return out;
+          }
+        }
       } catch {
         continue;
       }
+    }
+    return out;
+  }
+
+  function verifyImageUrlLoadable(url, timeoutMs = 4500) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), timeoutMs);
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => done(img.naturalWidth >= 120 && img.naturalHeight >= 80);
+      img.onerror = () => done(false);
+      img.src = url;
+    });
+  }
+
+  async function findRealFoodPhotos(dishName, description = "", aiQuery = "", maxResults = 6) {
+    const queries = buildFoodPhotoQueries(dishName, description, aiQuery);
+    const seen = new Set();
+    const collected = [];
+
+    const addResults = (list) => {
+      for (const item of list) {
+        if (!item || !item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        collected.push(item);
+        if (collected.length >= maxResults) return true;
+      }
+      return false;
+    };
+
+    for (const q of queries.slice(0, 3)) {
+      const [ov, wm] = await Promise.all([
+        searchOpenverseFoodPhotos(q, maxResults),
+        searchWikimediaFoodPhotos(q, maxResults),
+      ]);
+      // Alterne Openverse et Wikimedia pour maximiser la diversité et la pertinence
+      const maxLen = Math.max(ov.length, wm.length);
+      const interleaved = [];
+      for (let i = 0; i < maxLen; i++) {
+        if (ov[i]) interleaved.push(ov[i]);
+        if (wm[i]) interleaved.push(wm[i]);
+      }
+      if (addResults(interleaved)) break;
+    }
+
+    if (collected.length < maxResults) {
+      const mealDb = await searchMealDbFoodPhotos(dishName, description, maxResults - collected.length);
+      addResults(mealDb);
+    }
+
+    return collected.slice(0, maxResults);
+  }
+
+  async function pickBestRealFoodPhotoUrl(dishName, description = "", aiQuery = "") {
+    const photos = await findRealFoodPhotos(dishName, description, aiQuery, 6);
+    for (const photo of photos) {
+      const ok = await verifyImageUrlLoadable(photo.url, 4500);
+      if (ok) return photo.url;
     }
     return null;
   }
@@ -1195,6 +1455,14 @@
     } else if (canFetch) {
       mediaHtml = `
         <div class="recipe-media recipe-media--loading" data-img-key="${escapeHtml(dish.imgKey)}" data-dish-name="${escapeHtml(dish.name)}">
+          ${favBtn}
+          ${timePill}
+        </div>
+      `;
+    } else if (dish.imgUrl) {
+      mediaHtml = `
+        <div class="recipe-media has-photo">
+          <img class="recipe-photo" src="${escapeHtml(dish.imgUrl)}" alt="${escapeHtml(dish.name)}" loading="lazy" referrerpolicy="no-referrer" />
           ${favBtn}
           ${timePill}
         </div>
@@ -1432,11 +1700,11 @@
     return row;
   }
 
-  function updateDishPhotoPreview(dataUrl) {
+  function updateDishPhotoPreview(urlOrDataUrl) {
     const box = $("dish-photo-preview");
     const removeBtn = $("btn-remove-dish-photo");
-    if (dataUrl) {
-      box.innerHTML = `<img src="${dataUrl}" alt="Aperçu" />`;
+    if (urlOrDataUrl) {
+      box.innerHTML = `<img src="${escapeHtml(urlOrDataUrl)}" alt="Aperçu" referrerpolicy="no-referrer" />`;
       removeBtn.hidden = false;
     } else {
       box.innerHTML = `<span>Aucune photo</span>`;
@@ -1447,8 +1715,14 @@
   async function openDishModal(dishId = null) {
     const dish = dishId ? getDishById(dishId) : null;
     state.pendingPhotoDataUrl = null;
+    state.pendingPhotoUrl = null;
     state.pendingPhotoRemoved = false;
     $("dish-photo-input").value = "";
+    const suggestionsEl = $("dish-photo-suggestions");
+    if (suggestionsEl) {
+      suggestionsEl.hidden = true;
+      suggestionsEl.innerHTML = "";
+    }
 
     $("modal-dish-title").textContent = dish ? "Modifier le plat" : "Nouveau plat";
     $("dish-id").value = dish ? dish.id : "";
@@ -1470,13 +1744,13 @@
       list.appendChild(createIngredientRow());
     }
 
-    updateDishPhotoPreview(null);
+    updateDishPhotoPreview(dish && !dish.imgKey && dish.imgUrl ? dish.imgUrl : null);
     $("modal-dish").hidden = false;
     $("dish-name").focus();
 
     if (dish && dish.imgKey) {
       const url = await fetchDishImage(dish.imgKey);
-      if (url && !$("modal-dish").hidden && $("dish-id").value === dish.id && !state.pendingPhotoDataUrl && !state.pendingPhotoRemoved) {
+      if (url && !$("modal-dish").hidden && $("dish-id").value === dish.id && !state.pendingPhotoDataUrl && !state.pendingPhotoUrl && !state.pendingPhotoRemoved) {
         updateDishPhotoPreview(url);
       }
     }
@@ -2755,6 +3029,7 @@
         let time = 25;
         let tags = [];
         let ingredients = [];
+        let aiPhotoQuery = "";
 
         if (useAi && state.geminiKey) {
           statusEl.textContent = "Préparation de la fiche recette et des ingrédients…";
@@ -2765,28 +3040,42 @@
             time = enriched.time || 25;
             tags = enriched.tags || [];
             ingredients = enriched.ingredients || [];
+            aiPhotoQuery = enriched.photoQuery || "";
           }
         }
 
-        // Photo : photo perso > photo IA Gemini (si disponible sur la clé) > illustration pastel dédiée
-        let photoDataUrl = pendingQuickDishPhotoDataUrl;
-        if (!photoDataUrl && useAi && state.geminiKey) {
-          statusEl.textContent = "Génération de l'image de la recette…";
-          photoDataUrl = await generateDishPhotoWithGemini(dishName, desc);
-        }
-        if (!photoDataUrl) {
-          photoDataUrl = createPastelDishCardDataUrl(dishName, tags);
-        }
-
+        // Photo : photo perso > vraie photo culinaire (Openverse / Wikimedia / TheMealDB, gratuit sans clé) > carte pastel
         const now = Date.now();
-        const baseImgKey = slugifyImageKey(dishName);
-        const keyTaken = state.data.dishes.some((d) => d.imgKey === baseImgKey);
-        const imgKey = keyTaken ? `${baseImgKey}_${now.toString(36).slice(-4)}` : baseImgKey;
-        if (state.mode === "github") {
-          statusEl.textContent = "Enregistrement privé de l'image…";
-          await uploadDishImageToGitHub(imgKey, photoDataUrl);
-        } else {
-          state.imageCache.set(imgKey, photoDataUrl);
+        let imgKey = "";
+        let imgUrl = "";
+
+        if (pendingQuickDishPhotoDataUrl) {
+          const baseImgKey = slugifyImageKey(dishName);
+          const keyTaken = state.data.dishes.some((d) => d.imgKey === baseImgKey);
+          imgKey = keyTaken ? `${baseImgKey}_${now.toString(36).slice(-4)}` : baseImgKey;
+          if (state.mode === "github") {
+            statusEl.textContent = "Enregistrement privé de votre photo…";
+            await uploadDishImageToGitHub(imgKey, pendingQuickDishPhotoDataUrl);
+          } else {
+            state.imageCache.set(imgKey, pendingQuickDishPhotoDataUrl);
+          }
+        } else if (useAi) {
+          statusEl.textContent = "Recherche d'une vraie photo culinaire…";
+          const foundUrl = await pickBestRealFoodPhotoUrl(dishName, desc, aiPhotoQuery);
+          if (foundUrl) {
+            imgUrl = foundUrl;
+          } else {
+            const fallbackDataUrl = createPastelDishCardDataUrl(dishName, tags);
+            const baseImgKey = slugifyImageKey(dishName);
+            const keyTaken = state.data.dishes.some((d) => d.imgKey === baseImgKey);
+            imgKey = keyTaken ? `${baseImgKey}_${now.toString(36).slice(-4)}` : baseImgKey;
+            if (state.mode === "github") {
+              statusEl.textContent = "Création de l'illustration de la recette…";
+              await uploadDishImageToGitHub(imgKey, fallbackDataUrl);
+            } else {
+              state.imageCache.set(imgKey, fallbackDataUrl);
+            }
+          }
         }
 
         const weekCounts = {};
@@ -2803,6 +3092,7 @@
           createdAt: now,
           lastUsedAt: now,
           imgKey,
+          imgUrl,
           tags,
           notes,
           counts: weekCounts,
@@ -2928,12 +3218,70 @@
       row.querySelector(".ing-name").focus();
     });
 
+    $("btn-find-dish-photo").addEventListener("click", async () => {
+      const name = $("dish-name").value.trim();
+      const notes = $("dish-notes").value.trim();
+      if (!name) {
+        showToast("Saisissez d'abord le nom du plat pour trouver une photo.", "info");
+        $("dish-name").focus();
+        return;
+      }
+      const btn = $("btn-find-dish-photo");
+      const box = $("dish-photo-suggestions");
+      btn.disabled = true;
+      btn.textContent = "Recherche…";
+      box.hidden = false;
+      box.innerHTML = `<div class="photo-suggestion-status">Recherche de vraies photos culinaires pour « ${escapeHtml(name)} »…</div>`;
+
+      try {
+        const photos = await findRealFoodPhotos(name, notes, "", 6);
+        if (!photos.length) {
+          box.innerHTML = `<div class="photo-suggestion-status">Aucune photo trouvée pour ce nom. Essayez un nom plus simple ou utilisez « Photo perso ».</div>`;
+        } else {
+          box.innerHTML = `
+            <div class="photo-suggestion-status">Cliquez sur la photo qui vous plaît :</div>
+            <div class="photo-suggestion-grid">
+              ${photos
+                .map(
+                  (p) => `
+                <button type="button" class="photo-suggestion-btn" data-pick-photo-url="${escapeHtml(p.url)}" title="${escapeHtml(p.title || name)}">
+                  <img src="${escapeHtml(p.url)}" alt="${escapeHtml(name)}" loading="lazy" referrerpolicy="no-referrer" />
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+          `;
+        }
+      } catch {
+        box.innerHTML = `<div class="photo-suggestion-status">Erreur réseau pendant la recherche de photos.</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Trouver une photo";
+      }
+    });
+
+    $("dish-photo-suggestions").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pick-photo-url]");
+      if (!btn) return;
+      const url = btn.dataset.pickPhotoUrl;
+      if (!url) return;
+      state.pendingPhotoUrl = url;
+      state.pendingPhotoDataUrl = null;
+      state.pendingPhotoRemoved = false;
+      updateDishPhotoPreview(url);
+      $("dish-photo-suggestions")
+        .querySelectorAll(".photo-suggestion-btn")
+        .forEach((b) => b.classList.toggle("is-selected", b === btn));
+    });
+
     $("dish-photo-input").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       try {
         const dataUrl = await resizeImageFileToDataUrl(file, 720, 480);
         state.pendingPhotoDataUrl = dataUrl;
+        state.pendingPhotoUrl = null;
         state.pendingPhotoRemoved = false;
         updateDishPhotoPreview(dataUrl);
       } catch (err) {
@@ -2944,6 +3292,7 @@
 
     $("btn-remove-dish-photo").addEventListener("click", () => {
       state.pendingPhotoDataUrl = null;
+      state.pendingPhotoUrl = null;
       state.pendingPhotoRemoved = true;
       updateDishPhotoPreview(null);
     });
@@ -2983,17 +3332,23 @@
 
         let targetDish = id ? getDishById(id) : null;
         let finalImgKey = targetDish ? targetDish.imgKey || "" : "";
+        let finalImgUrl = targetDish ? targetDish.imgUrl || "" : "";
 
         if (state.pendingPhotoRemoved) {
           finalImgKey = "";
+          finalImgUrl = "";
         } else if (state.pendingPhotoDataUrl) {
           finalImgKey = finalImgKey || slugifyImageKey(name);
+          finalImgUrl = "";
           if (state.mode === "github") {
             submitBtn.textContent = "Envoi de la photo…";
             await uploadDishImageToGitHub(finalImgKey, state.pendingPhotoDataUrl);
           } else {
             state.imageCache.set(finalImgKey, state.pendingPhotoDataUrl);
           }
+        } else if (state.pendingPhotoUrl) {
+          finalImgKey = "";
+          finalImgUrl = state.pendingPhotoUrl;
         }
 
         if (targetDish) {
@@ -3004,6 +3359,7 @@
           targetDish.favorite = favorite;
           if (favorite) targetDish.archived = false;
           targetDish.imgKey = finalImgKey;
+          targetDish.imgUrl = finalImgUrl;
           targetDish.tags = tags;
           targetDish.notes = notes;
           targetDish.ingredients = ingredients;
@@ -3020,6 +3376,7 @@
             time,
             favorite,
             imgKey: finalImgKey,
+            imgUrl: finalImgUrl,
             tags,
             notes,
             counts: weekCounts,
@@ -3030,6 +3387,7 @@
         }
 
         state.pendingPhotoDataUrl = null;
+        state.pendingPhotoUrl = null;
         state.pendingPhotoRemoved = false;
         $("modal-dish").hidden = true;
         markDirty();
