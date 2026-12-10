@@ -1840,6 +1840,61 @@
     }
   }
 
+  const CHEVRON_DOWN_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+
+  const nutritionOpenWeeks = new Map(); // weekKey -> boolean
+  const nutritionOpenDays = new Map(); // dateKey -> boolean
+
+  function parseIsoLocalDate(isoDate) {
+    const [y, m, d] = String(isoDate || "").split("-").map(Number);
+    return new Date(y || 2026, (m || 1) - 1, d || 1);
+  }
+
+  function formatIsoLocalDate(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function getMonSunWeekInfo(isoDate) {
+    const d = parseIsoLocalDate(isoDate);
+    const dow = (d.getDay() + 6) % 7; // 0 = Lundi .. 6 = Dimanche
+    const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow);
+    const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+    return {
+      weekKey: formatIsoLocalDate(monday),
+      monday,
+      sunday,
+      mondayIso: formatIsoLocalDate(monday),
+      sundayIso: formatIsoLocalDate(sunday),
+    };
+  }
+
+  function formatWeekRangeFrench(monday, sunday) {
+    const sameMonth = monday.getMonth() === sunday.getMonth() && monday.getFullYear() === sunday.getFullYear();
+    const startFmt = sameMonth
+      ? String(monday.getDate())
+      : monday.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+    const endFmt = sunday.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+    return `Du lundi ${startFmt} au dimanche ${endFmt}`;
+  }
+
+  function formatDetailedDayTitle(isoDate) {
+    const d = parseIsoLocalDate(isoDate);
+    const full = capitalize(d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }));
+    const today = getTodayIsoDate();
+    if (isoDate === today) return `Aujourd'hui · ${full}`;
+    const yest = new Date();
+    yest.setDate(yest.getDate() - 1);
+    if (isoDate === formatIsoLocalDate(yest)) return `Hier · ${full}`;
+    return full;
+  }
+
+  function formatNumFr(n) {
+    return Math.round(Number(n) || 0).toLocaleString("fr-FR");
+  }
+
   function renderNutrition() {
     updateGeminiKeyUi();
     const today = getTodayIsoDate();
@@ -1859,9 +1914,9 @@
     const kcalPct = Math.min(100, Math.round((todayKcal / (goals.calories || 2000)) * 100));
     const protPct = Math.min(100, Math.round((todayProt / (goals.proteins || 90)) * 100));
 
-    $("daily-kcal-label").textContent = `${todayKcal} / ${goals.calories} kcal`;
+    $("daily-kcal-label").textContent = `${formatNumFr(todayKcal)} / ${formatNumFr(goals.calories)} kcal`;
     $("daily-kcal-fill").style.width = `${kcalPct}%`;
-    $("daily-prot-label").textContent = `${todayProt} / ${goals.proteins} g`;
+    $("daily-prot-label").textContent = `${formatNumFr(todayProt)} / ${formatNumFr(goals.proteins)} g`;
     $("daily-prot-fill").style.width = `${protPct}%`;
 
     const list = $("nutrition-log-list");
@@ -1869,77 +1924,162 @@
       list.innerHTML = `
         <div class="empty-state">
           <h3>Aucun repas analysé pour le moment</h3>
-          <p>Prenez votre prochain plat en photo ci-dessus pour obtenir une estimation des calories et des protéines.</p>
+          <p>Prenez votre prochain plat en photo (ou décrivez-le) ci-dessus pour obtenir une estimation des calories et des protéines.</p>
         </div>
       `;
       return;
     }
 
-    // Regroupe par date décroissante
-    const grouped = new Map();
+    // 1. Regroupe les repas par journée
+    const byDate = new Map();
     log.forEach((entry) => {
       const d = entry.date || today;
-      if (!grouped.has(d)) grouped.set(d, []);
-      grouped.get(d).push(entry);
+      if (!byDate.has(d)) byDate.set(d, []);
+      byDate.get(d).push(entry);
     });
 
-    const sortedDates = Array.from(grouped.keys()).sort((a, b) => b.localeCompare(a));
+    // 2. Regroupe les journées par semaine (du lundi au dimanche)
+    const byWeek = new Map();
+    byDate.forEach((entries, dateKey) => {
+      const wk = getMonSunWeekInfo(dateKey);
+      if (!byWeek.has(wk.weekKey)) {
+        byWeek.set(wk.weekKey, { info: wk, days: [] });
+      }
+      byWeek.get(wk.weekKey).days.push({ dateKey, entries });
+    });
 
-    list.innerHTML = sortedDates
-      .map((dateKey) => {
-        const entries = grouped.get(dateKey);
-        const dayKcal = entries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
-        const dayProt = entries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+    const sortedWeeks = Array.from(byWeek.values()).sort((a, b) =>
+      b.info.weekKey.localeCompare(a.info.weekKey)
+    );
 
-        const cards = entries
-          .map((entry) => {
-            const cachedUrl = entry.imgKey ? state.imageCache.get(entry.imgKey) : null;
-            const canFetch = Boolean(entry.imgKey && state.mode === "github" && !state.imageMissing.has(entry.imgKey));
-            let thumbHtml = "";
-            if (cachedUrl) {
-              thumbHtml = `<div class="nutrition-entry-thumb"><img src="${cachedUrl}" alt="${escapeHtml(entry.name)}" /></div>`;
-            } else if (canFetch) {
-              thumbHtml = `<div class="nutrition-entry-thumb" data-img-key="${escapeHtml(entry.imgKey)}" data-meal-name="${escapeHtml(entry.name)}"></div>`;
-            }
+    const currentWeekKey = getMonSunWeekInfo(today).weekKey;
 
-            const itemsSummary = Array.isArray(entry.items) && entry.items.length
-              ? entry.items.map((i) => `${i.name}${i.portion ? ` (${i.portion})` : ""}`).join(" · ")
-              : "";
+    list.innerHTML = sortedWeeks
+      .map(({ info, days }) => {
+        days.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+        const weekAllEntries = days.flatMap((d) => d.entries);
+        const weekKcal = weekAllEntries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
+        const weekProt = weekAllEntries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+        const weekCarbs = weekAllEntries.reduce((acc, e) => acc + (Number(e.carbs) || 0), 0);
+        const weekFat = weekAllEntries.reduce((acc, e) => acc + (Number(e.fat) || 0), 0);
+
+        const dayCount = days.length;
+        const avgKcal = dayCount ? Math.round(weekKcal / dayCount) : 0;
+        const avgProt = dayCount ? Math.round(weekProt / dayCount) : 0;
+
+        const isCurrentWeek = info.weekKey === currentWeekKey;
+        const isFinishedWeek = info.sundayIso < today;
+        const weekOpen = nutritionOpenWeeks.has(info.weekKey)
+          ? nutritionOpenWeeks.get(info.weekKey)
+          : !isFinishedWeek;
+
+        const weekHeading = isCurrentWeek
+          ? "Cette semaine"
+          : `Semaine du ${info.monday.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}`;
+
+        const daysHtml = days
+          .map(({ dateKey, entries }) => {
+            const dayKcal = entries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
+            const dayProt = entries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+            const dayCarbs = entries.reduce((acc, e) => acc + (Number(e.carbs) || 0), 0);
+            const dayFat = entries.reduce((acc, e) => acc + (Number(e.fat) || 0), 0);
+
+            const isToday = dateKey === today;
+            const isFinishedDay = dateKey < today;
+            const dayOpen = nutritionOpenDays.has(dateKey)
+              ? nutritionOpenDays.get(dateKey)
+              : !isFinishedDay;
+
+            const cardsHtml = entries
+              .map((entry) => {
+                const cachedUrl = entry.imgKey ? state.imageCache.get(entry.imgKey) : null;
+                const canFetch = Boolean(entry.imgKey && state.mode === "github" && !state.imageMissing.has(entry.imgKey));
+                let thumbHtml = "";
+                if (cachedUrl) {
+                  thumbHtml = `<div class="nutrition-entry-thumb"><img src="${cachedUrl}" alt="${escapeHtml(entry.name)}" /></div>`;
+                } else if (canFetch) {
+                  thumbHtml = `<div class="nutrition-entry-thumb" data-img-key="${escapeHtml(entry.imgKey)}" data-meal-name="${escapeHtml(entry.name)}"></div>`;
+                }
+
+                const itemsSummary =
+                  Array.isArray(entry.items) && entry.items.length
+                    ? entry.items.map((i) => `${i.name}${i.portion ? ` (${i.portion})` : ""}`).join(" · ")
+                    : "";
+
+                return `
+                  <article class="nutrition-entry-card">
+                    ${thumbHtml}
+                    <div class="nutrition-entry-body">
+                      <div class="nutrition-entry-top">
+                        <span class="nutrition-entry-title">${escapeHtml(entry.name)}</span>
+                        <div class="nutrition-entry-actions">
+                          <button type="button" class="btn btn--ghost btn--sm" data-edit-nutrition="${escapeHtml(entry.id)}">Modifier</button>
+                          <button type="button" class="icon-btn" data-delete-nutrition="${escapeHtml(entry.id)}" title="Supprimer cette entrée" aria-label="Supprimer">✕</button>
+                        </div>
+                      </div>
+                      <div class="nutrition-entry-stats">
+                        ${entry.period ? `<span class="tag">${escapeHtml(entry.period)}</span>` : ""}
+                        <span class="badge badge--audience">${escapeHtml(entry.calories)} kcal</span>
+                        <span class="badge badge--perso">${escapeHtml(entry.proteins)} g protéines</span>
+                        ${entry.carbs ? `<span class="tag">G : ${escapeHtml(entry.carbs)} g</span>` : ""}
+                        ${entry.fat ? `<span class="tag">L : ${escapeHtml(entry.fat)} g</span>` : ""}
+                      </div>
+                      ${itemsSummary ? `<div class="nutrition-entry-details">${escapeHtml(itemsSummary)}</div>` : ""}
+                      ${entry.comment ? `<div class="nutrition-entry-details"><em>${escapeHtml(entry.comment)}</em></div>` : ""}
+                    </div>
+                  </article>
+                `;
+              })
+              .join("");
 
             return `
-              <article class="nutrition-entry-card">
-                ${thumbHtml}
-                <div class="nutrition-entry-body">
-                  <div class="nutrition-entry-top">
-                    <span class="nutrition-entry-title">${escapeHtml(entry.name)}</span>
-                    <div class="nutrition-entry-actions">
-                      <button type="button" class="btn btn--ghost btn--sm" data-edit-nutrition="${escapeHtml(entry.id)}">Modifier</button>
-                      <button type="button" class="icon-btn" data-delete-nutrition="${escapeHtml(entry.id)}" title="Supprimer cette entrée" aria-label="Supprimer">✕</button>
+              <details class="nutrition-day-card ${isToday ? "nutrition-day-card--today" : ""}" data-nut-day="${escapeHtml(dateKey)}" ${dayOpen ? "open" : ""}>
+                <summary class="nutrition-day-summary">
+                  <div class="nutrition-day-info">
+                    <div class="nutrition-day-title-row">
+                      <h4 class="nutrition-day-title">${escapeHtml(formatDetailedDayTitle(dateKey))}</h4>
+                      <span class="nutrition-day-meta">${entries.length} ${entries.length > 1 ? "repas" : "repas"}</span>
+                    </div>
+                    <div class="nutrition-day-totals">
+                      <span class="badge badge--audience">${formatNumFr(dayKcal)} kcal</span>
+                      <span class="badge badge--perso">${formatNumFr(dayProt)} g protéines</span>
+                      ${dayCarbs ? `<span class="tag">G : ${formatNumFr(dayCarbs)} g</span>` : ""}
+                      ${dayFat ? `<span class="tag">L : ${formatNumFr(dayFat)} g</span>` : ""}
                     </div>
                   </div>
-                  <div class="nutrition-entry-stats">
-                    ${entry.period ? `<span class="tag">${escapeHtml(entry.period)}</span>` : ""}
-                    <span class="badge badge--audience">${escapeHtml(entry.calories)} kcal</span>
-                    <span class="badge badge--perso">${escapeHtml(entry.proteins)} g protéines</span>
-                    ${entry.carbs ? `<span class="tag">G : ${escapeHtml(entry.carbs)} g</span>` : ""}
-                    ${entry.fat ? `<span class="tag">L : ${escapeHtml(entry.fat)} g</span>` : ""}
-                  </div>
-                  ${itemsSummary ? `<div class="nutrition-entry-details">${escapeHtml(itemsSummary)}</div>` : ""}
-                  ${entry.comment ? `<div class="nutrition-entry-details"><em>${escapeHtml(entry.comment)}</em></div>` : ""}
+                  <span class="nutrition-chevron" aria-hidden="true">${CHEVRON_DOWN_ICON}</span>
+                </summary>
+                <div class="nutrition-day-entries">
+                  ${cardsHtml}
                 </div>
-              </article>
+              </details>
             `;
           })
           .join("");
 
         return `
-          <div class="nutrition-day-group">
-            <div class="nutrition-day-header">
-              <h3 class="nutrition-day-title">${escapeHtml(formatFrenchDayHeading(dateKey))}</h3>
-              <span class="nutrition-day-totals">${dayKcal} kcal · ${dayProt} g protéines</span>
+          <details class="nutrition-week-card ${isFinishedWeek ? "nutrition-week-card--closed" : ""}" data-nut-week="${escapeHtml(info.weekKey)}" ${weekOpen ? "open" : ""}>
+            <summary class="nutrition-week-summary">
+              <div class="nutrition-week-info">
+                <div class="nutrition-week-title-row">
+                  <h3 class="nutrition-week-title">${escapeHtml(weekHeading)}</h3>
+                  <span class="nutrition-week-range">${escapeHtml(formatWeekRangeFrench(info.monday, info.sunday))} · ${dayCount} ${dayCount > 1 ? "jours" : "jour"}</span>
+                </div>
+                <div class="nutrition-week-totals">
+                  <span class="badge badge--audience">Total : ${formatNumFr(weekKcal)} kcal</span>
+                  <span class="badge badge--perso">${formatNumFr(weekProt)} g protéines</span>
+                  ${weekCarbs ? `<span class="tag">G : ${formatNumFr(weekCarbs)} g</span>` : ""}
+                  ${weekFat ? `<span class="tag">L : ${formatNumFr(weekFat)} g</span>` : ""}
+                  <span class="nutrition-avg-hint">· moy. ${formatNumFr(avgKcal)} kcal/j · ${formatNumFr(avgProt)} g prot/j</span>
+                </div>
+              </div>
+              <span class="nutrition-chevron" aria-hidden="true">${CHEVRON_DOWN_ICON}</span>
+            </summary>
+            <div class="nutrition-week-body">
+              ${daysHtml}
             </div>
-            ${cards}
-          </div>
+          </details>
         `;
       })
       .join("");
@@ -2810,6 +2950,20 @@
       renderNutrition();
       showToast("Objectifs mis à jour.", "ok");
     });
+
+    $("nutrition-log-list").addEventListener(
+      "toggle",
+      (e) => {
+        const el = e.target;
+        if (!el || el.tagName !== "DETAILS") return;
+        if (el.dataset.nutWeek) {
+          nutritionOpenWeeks.set(el.dataset.nutWeek, el.open);
+        } else if (el.dataset.nutDay) {
+          nutritionOpenDays.set(el.dataset.nutDay, el.open);
+        }
+      },
+      true
+    );
 
     $("nutrition-log-list").addEventListener("click", (e) => {
       const editBtn = e.target.closest("[data-edit-nutrition]");

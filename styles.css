@@ -2308,41 +2308,199 @@ code {
 .nutrition-log-list {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 22px;
 }
 
-.nutrition-day-group {
+.nutrition-week-card {
+  background: rgba(250, 254, 253, 0.72);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.nutrition-week-card--closed {
+  background: var(--bg-surface);
+}
+
+.nutrition-week-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 15px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: linear-gradient(135deg, #e7f4f6 0%, #e4f4ee 100%);
+  user-select: none;
+  transition: background var(--transition);
+}
+
+.nutrition-week-summary::-webkit-details-marker {
+  display: none;
+}
+
+.nutrition-week-summary:hover {
+  background: linear-gradient(135deg, #ddefF2 0%, #daf0e7 100%);
+}
+
+.nutrition-week-card[open] > .nutrition-week-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.nutrition-week-info {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
 }
 
-.nutrition-day-header {
+.nutrition-week-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nutrition-week-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.nutrition-week-range {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.nutrition-week-totals,
+.nutrition-day-totals {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nutrition-avg-hint {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.nutrition-week-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nutrition-day-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.nutrition-day-card--today {
+  border-color: var(--border-strong);
+}
+
+.nutrition-day-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 13px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  background: var(--bg-surface);
+  user-select: none;
+  transition: background var(--transition);
+}
+
+.nutrition-day-summary::-webkit-details-marker {
+  display: none;
+}
+
+.nutrition-day-summary:hover {
+  background: var(--bg-hover);
+}
+
+.nutrition-day-card--today > .nutrition-day-summary {
+  background: linear-gradient(180deg, #f3faf9 0%, #ebf6f4 100%);
+}
+
+.nutrition-day-card[open] > .nutrition-day-summary {
+  border-bottom: 1px dashed var(--border);
+}
+
+.nutrition-day-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nutrition-day-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .nutrition-day-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 1.05rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.nutrition-day-meta {
+  font-size: 0.78rem;
+  color: var(--ink-soft);
   font-weight: 600;
 }
 
-.nutrition-day-totals {
-  font-size: 0.84rem;
-  font-weight: 700;
+.nutrition-chevron {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid var(--border);
   color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background var(--transition), color var(--transition);
+}
+
+.nutrition-week-card[open] > .nutrition-week-summary .nutrition-chevron,
+.nutrition-day-card[open] > .nutrition-day-summary .nutrition-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.nutrition-day-entries {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(239, 247, 246, 0.42);
 }
 
 .nutrition-entry-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  padding: 13px 15px;
   box-shadow: var(--shadow-sm);
   display: flex;
   align-items: flex-start;
