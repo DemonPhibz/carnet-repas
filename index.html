@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -223,6 +223,7 @@
               <button type="button" class="seg-btn is-active" data-origin="perso">Mes plats</button>
               <button type="button" class="seg-btn" data-origin="idee">Inspiration</button>
               <button type="button" class="seg-btn" data-origin="all">Tout</button>
+              <button type="button" class="seg-btn" data-origin="archived">Archives <span id="recipes-archived-count" class="seg-count">0</span></button>
             </div>
             <select id="audience-filter" class="select-pill" aria-label="Filtrer par semaine">
               <option value="all">Toutes les semaines</option>
@@ -551,9 +552,36 @@
       </div>
       <div class="modal-body">
         <div class="slot-quick-states">
-          <button type="button" id="slot-set-out" class="btn btn--soft btn--sm">À l'extérieur / Pas de cuisine</button>
+          <button type="button" id="slot-toggle-quick-create" class="btn btn--primary btn--sm">+ Nouveau repas à la main</button>
+          <button type="button" id="slot-set-out" class="btn btn--soft btn--sm">À l'extérieur</button>
           <button type="button" id="slot-set-empty" class="btn btn--ghost btn--sm">Laisser libre</button>
         </div>
+
+        <form id="slot-quick-create-form" class="slot-quick-create-box" hidden>
+          <div class="field">
+            <label for="quick-dish-desc">Décrivez le repas à créer et placer dans ce créneau</label>
+            <input type="text" id="quick-dish-desc" placeholder="Ex. Quiche poireaux chèvre + salade verte, wok crevettes légumes…" required />
+          </div>
+          <div class="quick-create-options">
+            <label class="toggle-check">
+              <input type="checkbox" id="quick-dish-use-ai" checked />
+              <span>Générer photo &amp; ingrédients automatiquement</span>
+            </label>
+            <label class="btn btn--ghost btn--sm file-upload-btn" for="quick-dish-photo-input">
+              Photo perso (optionnel)
+            </label>
+            <input type="file" id="quick-dish-photo-input" accept="image/*" hidden />
+            <span id="quick-dish-photo-name" class="field-hint"></span>
+          </div>
+          <p class="field-hint">
+            Ce plat sera ajouté dans <strong>Recettes</strong> (et archivé automatiquement dans le dossier <em>Archives</em> s'il n'est pas en favori et inutilisé pendant 1 mois).
+          </p>
+          <div id="quick-dish-status" class="quick-create-status" hidden></div>
+          <div class="quick-create-actions">
+            <button type="submit" id="btn-quick-create-submit" class="btn btn--primary btn--sm">Créer et placer au menu</button>
+            <button type="button" id="btn-quick-create-cancel" class="btn btn--ghost btn--sm">Annuler</button>
+          </div>
+        </form>
 
         <div class="field">
           <label for="slot-note-input">Note pour ce créneau (optionnel)</label>
@@ -786,6 +814,6 @@
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=13"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>
