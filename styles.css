@@ -1751,10 +1751,22 @@ code {
   background: linear-gradient(135deg, #edf7f9 0%, #eaf6f1 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.quick-create-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-create-input-row input {
+  flex: 1;
+  min-width: 0;
+  background: #ffffff;
 }
 
 .quick-create-options {
@@ -1762,6 +1774,12 @@ code {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.btn--xs {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  border-radius: 8px;
 }
 
 .quick-create-status {
@@ -1774,11 +1792,44 @@ code {
   padding: 8px 11px;
 }
 
-.quick-create-actions {
-  display: flex;
+.slot-note-details {
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+}
+
+.slot-note-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-muted);
+  list-style: none;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  user-select: none;
+}
+
+.slot-note-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.slot-note-details > summary::before {
+  content: "+";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.slot-note-details[open] > summary::before {
+  content: "−";
 }
 
 .seg-count {

@@ -637,7 +637,6 @@
 
   function resetSlotQuickCreateForm() {
     pendingQuickDishPhotoDataUrl = null;
-    $("slot-quick-create-form").hidden = true;
     $("quick-dish-desc").value = "";
     $("quick-dish-photo-input").value = "";
     $("quick-dish-photo-name").textContent = "";
@@ -655,12 +654,12 @@
     $("modal-slot-title").textContent = slotInfo ? slotInfo.label : slotKey;
     $("modal-slot-subtitle").textContent = formatWeekLabel(weekKey);
     $("slot-note-input").value = current.note || "";
+    $("slot-note-details").open = Boolean(current.note);
     $("slot-dish-search").value = "";
     $("slot-match-week").checked = true;
 
     renderSlotDishOptions();
     $("modal-slot").hidden = false;
-    $("slot-dish-search").focus();
   }
 
   function renderSlotDishOptions() {
@@ -694,7 +693,7 @@
 
     const listEl = $("slot-dish-list");
     if (!dishes.length) {
-      listEl.innerHTML = `<div class="empty-state"><p>Aucun plat ne correspond à ce filtre. Utilisez « + Nouveau repas à la main » ci-dessus ou décochez « Adaptés à cette semaine ».</p></div>`;
+      listEl.innerHTML = `<div class="empty-state"><p>Aucun plat ne correspond à ce filtre. Tapez-le directement dans « Ajouter un nouveau repas à la main » ci-dessus ou décochez « Adaptés à cette semaine ».</p></div>`;
       return;
     }
 
@@ -2725,16 +2724,6 @@
       setSlotValue(state.slotModalContext.weekKey, state.slotModalContext.slotKey, value);
       $("modal-slot").hidden = true;
     });
-
-    $("slot-toggle-quick-create").addEventListener("click", () => {
-      const box = $("slot-quick-create-form");
-      box.hidden = !box.hidden;
-      if (!box.hidden) {
-        $("quick-dish-desc").focus();
-      }
-    });
-
-    $("btn-quick-create-cancel").addEventListener("click", resetSlotQuickCreateForm);
 
     $("quick-dish-photo-input").addEventListener("change", async (e) => {
       const file = e.target.files[0];
