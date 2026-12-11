@@ -1065,10 +1065,11 @@
     if (!apiKey) return null;
 
     const prompt = [
-      "Tu es un assistant cuisine français. À partir de cette description de repas, crée une fiche recette structurée.",
-      `Description : "${description}"`,
+      "Tu es un assistant cuisine français. À partir du titre de repas saisi par l'utilisateur, génère uniquement les ingrédients pour la liste de courses, le temps estimé, des étiquettes courtes et une requête photo en anglais.",
+      `Titre exact saisi par l'utilisateur : "${description}"`,
+      "IMPORTANT : si l'utilisateur mentionne congelé / surgelé / en boîte / déjà prêt, conserve bien cette indication sur l'ingrédient correspondant (et utilise le rayon Surgelés si adapté).",
       `Rayons autorisés pour aisle : ${DEFAULT_AISLES.join(", ")}.`,
-      'Réponds UNIQUEMENT en JSON strict : {"name":"Nom propre du plat","notes":"1 courte phrase gourmande ou astuce","time":25,"tags":["rapide"],"photoQuery":"3 to 5 English words for a food photo search","ingredients":[{"name":"Ingrédient","qty":"200 g","aisle":"Fruits & légumes"}]}',
+      'Réponds UNIQUEMENT en JSON strict : {"notes":"","time":25,"tags":["rapide"],"photoQuery":"3 to 5 English words for a food photo search","ingredients":[{"name":"Ingrédient","qty":"200 g","aisle":"Fruits & légumes"}]}',
     ].join("\n");
 
     const models = (await discoverGeminiModels(apiKey)).slice(0, 3);
@@ -1088,7 +1089,6 @@
         if (!match) continue;
         const parsed = JSON.parse(match[0]);
         return {
-          name: String(parsed.name || description).trim(),
           notes: String(parsed.notes || "").trim(),
           time: Math.max(5, Math.min(240, Math.round(Number(parsed.time) || 25))),
           tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 4) : [],
@@ -3114,7 +3114,8 @@
       statusEl.hidden = false;
 
       try {
-        let dishName = desc;
+        // Conserve toujours exactement le titre saisi par l'utilisateur (ex. « purée congelé + poulet »)
+        const dishName = desc;
         let notes = "";
         let time = 25;
         let tags = [];
@@ -3122,10 +3123,9 @@
         let aiPhotoQuery = "";
 
         if (useAi && state.geminiKey) {
-          statusEl.textContent = "Préparation de la fiche recette et des ingrédients…";
+          statusEl.textContent = "Préparation des ingrédients pour la liste de courses…";
           const enriched = await enrichDishWithGemini(desc);
           if (enriched) {
-            dishName = enriched.name || desc;
             notes = enriched.notes || "";
             time = enriched.time || 25;
             tags = enriched.tags || [];
