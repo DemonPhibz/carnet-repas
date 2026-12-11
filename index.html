@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=13" />
+  <link rel="stylesheet" href="styles.css?v=14" />
 </head>
 <body>
   <!-- Écran de verrouillage / Connexion GitHub -->
@@ -448,15 +448,34 @@
           </form>
         </div>
 
-        <!-- Résumé journalier + objectifs -->
+        <!-- Résumé journalier + objectifs + sport -->
         <div class="nutrition-daily-card">
           <div class="nutrition-daily-top">
             <div>
               <h2 class="nutrition-daily-title">Suivi d'aujourd'hui</h2>
               <span id="nutrition-today-date" class="nutrition-daily-date"></span>
             </div>
-            <button type="button" id="btn-toggle-goals" class="btn btn--ghost btn--sm">Objectifs</button>
+            <div class="nutrition-daily-actions">
+              <button type="button" id="btn-toggle-sport" class="btn btn--soft btn--sm">+ Sport</button>
+              <button type="button" id="btn-toggle-goals" class="btn btn--ghost btn--sm">Objectifs</button>
+            </div>
           </div>
+
+          <form id="nutrition-sport-form" class="nutrition-sport-form" hidden>
+            <div class="field">
+              <label for="sport-date">Jour de la séance</label>
+              <input type="date" id="sport-date" required />
+            </div>
+            <div class="field">
+              <label for="sport-activity">Activité (optionnel)</label>
+              <input type="text" id="sport-activity" placeholder="Ex. Course, renfo, vélo, marche…" />
+            </div>
+            <div class="field">
+              <label for="sport-calories">Calories brûlées (kcal)</label>
+              <input type="number" id="sport-calories" min="10" max="4000" step="10" placeholder="Ex. 350" required />
+            </div>
+            <button type="submit" class="btn btn--primary btn--sm">Ajouter</button>
+          </form>
 
           <form id="nutrition-goals-form" class="nutrition-goals-form" hidden>
             <div class="field">
@@ -473,7 +492,7 @@
           <div class="nutrition-progress-grid">
             <div class="nutrition-progress-item">
               <div class="shopping-progress-top">
-                <span>Calories</span>
+                <span id="daily-kcal-title">Calories</span>
                 <span id="daily-kcal-label">0 / 2000 kcal</span>
               </div>
               <div class="progress-track">
@@ -490,6 +509,8 @@
               </div>
             </div>
           </div>
+
+          <div id="daily-sport-summary" class="daily-sport-summary"></div>
         </div>
 
         <!-- Historique des repas analysés -->
@@ -815,6 +836,6 @@
   <!-- Notifications toast -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js?v=17"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

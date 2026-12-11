@@ -2437,6 +2437,13 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nutrition-daily-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .nutrition-daily-title {
@@ -2451,7 +2458,8 @@ code {
   color: var(--ink-muted);
 }
 
-.nutrition-goals-form {
+.nutrition-goals-form,
+.nutrition-sport-form {
   display: flex;
   align-items: flex-end;
   gap: 12px;
@@ -2462,8 +2470,83 @@ code {
   border: 1px solid var(--border);
 }
 
-.nutrition-goals-form .field {
-  flex: 1 1 180px;
+.nutrition-sport-form {
+  background: linear-gradient(135deg, #eef8f5 0%, #f5faf8 100%);
+}
+
+.nutrition-goals-form .field,
+.nutrition-sport-form .field {
+  flex: 1 1 160px;
+}
+
+.daily-sport-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+}
+
+.daily-sport-summary-items {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.badge--sport {
+  background: #e2f5ee;
+  color: #1f725d;
+  border: 1px solid #bfe4d6;
+}
+
+.badge--net {
+  background: #e8f2fa;
+  color: #21618c;
+  border: 1px solid #c3dcf0;
+}
+
+.sport-entry-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, #edf8f4 0%, #f7fcfa 100%);
+  border: 1px solid #cbe5db;
+}
+
+.sport-entry-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sport-entry-title {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+
+.week-sport-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(236, 248, 244, 0.72);
+  border: 1px solid var(--border);
+  font-size: 0.83rem;
+  color: var(--ink-muted);
 }
 
 .nutrition-progress-grid {

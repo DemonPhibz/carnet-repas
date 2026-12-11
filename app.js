@@ -214,6 +214,7 @@
     }
     if (!Array.isArray(data.archives)) data.archives = [];
     if (!Array.isArray(data.nutritionLog)) data.nutritionLog = [];
+    if (!Array.isArray(data.sportLog)) data.sportLog = [];
     if (!data.nutritionGoals || typeof data.nutritionGoals !== "object") {
       data.nutritionGoals = { calories: 2000, proteins: 90 };
     } else {
@@ -2495,22 +2496,56 @@
     const goals = state.data.nutritionGoals || { calories: 2000, proteins: 90 };
     $("goal-calories").value = goals.calories;
     $("goal-proteins").value = goals.proteins;
+    if (!$("sport-date").value) $("sport-date").value = today;
 
     const log = state.data.nutritionLog || [];
+    const sportLog = state.data.sportLog || [];
+    const currentWeekKey = getMonSunWeekInfo(today).weekKey;
+
     const todayEntries = log.filter((e) => e.date === today);
+    const todaySports = sportLog.filter((s) => s.date === today);
     const todayKcal = todayEntries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
     const todayProt = todayEntries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
+    const todaySportKcal = todaySports.reduce((acc, s) => acc + (Number(s.calories) || 0), 0);
+    const todayNetKcal = Math.max(0, todayKcal - todaySportKcal);
 
-    const kcalPct = Math.min(100, Math.round((todayKcal / (goals.calories || 2000)) * 100));
+    const thisWeekSports = sportLog.filter((s) => getMonSunWeekInfo(s.date || today).weekKey === currentWeekKey);
+    const thisWeekSportKcal = thisWeekSports.reduce((acc, s) => acc + (Number(s.calories) || 0), 0);
+
+    const effectiveDailyKcal = todaySportKcal > 0 ? todayNetKcal : todayKcal;
+    const kcalPct = Math.min(100, Math.round((effectiveDailyKcal / (goals.calories || 2000)) * 100));
     const protPct = Math.min(100, Math.round((todayProt / (goals.proteins || 90)) * 100));
 
-    $("daily-kcal-label").textContent = `${formatNumFr(todayKcal)} / ${formatNumFr(goals.calories)} kcal`;
+    $("daily-kcal-title").textContent = todaySportKcal > 0 ? "Calories (net après sport)" : "Calories";
+    $("daily-kcal-label").textContent =
+      todaySportKcal > 0
+        ? `${formatNumFr(todayNetKcal)} / ${formatNumFr(goals.calories)} kcal (${formatNumFr(todayKcal)} − ${formatNumFr(todaySportKcal)})`
+        : `${formatNumFr(todayKcal)} / ${formatNumFr(goals.calories)} kcal`;
     $("daily-kcal-fill").style.width = `${kcalPct}%`;
     $("daily-prot-label").textContent = `${formatNumFr(todayProt)} / ${formatNumFr(goals.proteins)} g`;
     $("daily-prot-fill").style.width = `${protPct}%`;
 
+    const sportSummaryEl = $("daily-sport-summary");
+    if (sportSummaryEl) {
+      const parts = [];
+      if (todaySportKcal > 0) {
+        parts.push(`<span class="badge badge--sport">Sport aujourd'hui : −${formatNumFr(todaySportKcal)} kcal</span>`);
+      }
+      if (thisWeekSportKcal > 0) {
+        parts.push(
+          `<span class="badge badge--sport">Sport cette semaine : −${formatNumFr(thisWeekSportKcal)} kcal (${thisWeekSports.length} ${thisWeekSports.length > 1 ? "séances" : "séance"})</span>`
+        );
+      } else {
+        parts.push(`<span>Sport cette semaine : <strong>aucune séance enregistrée</strong></span>`);
+      }
+      sportSummaryEl.innerHTML = `
+        <div class="daily-sport-summary-items">${parts.join("")}</div>
+        <button type="button" class="btn btn--ghost btn--xs" data-open-sport-form>+ Ajouter du sport</button>
+      `;
+    }
+
     const list = $("nutrition-log-list");
-    if (!log.length) {
+    if (!log.length && !sportLog.length) {
       list.innerHTML = `
         <div class="empty-state">
           <h3>Aucun repas analysé pour le moment</h3>
@@ -2520,42 +2555,48 @@
       return;
     }
 
-    // 1. Regroupe les repas par journée
+    // 1. Regroupe les repas et séances de sport par journée
     const byDate = new Map();
+    const ensureDay = (d) => {
+      if (!byDate.has(d)) byDate.set(d, { entries: [], sports: [] });
+      return byDate.get(d);
+    };
     log.forEach((entry) => {
-      const d = entry.date || today;
-      if (!byDate.has(d)) byDate.set(d, []);
-      byDate.get(d).push(entry);
+      ensureDay(entry.date || today).entries.push(entry);
+    });
+    sportLog.forEach((sport) => {
+      ensureDay(sport.date || today).sports.push(sport);
     });
 
     // 2. Regroupe les journées par semaine (du lundi au dimanche)
     const byWeek = new Map();
-    byDate.forEach((entries, dateKey) => {
+    byDate.forEach(({ entries, sports }, dateKey) => {
       const wk = getMonSunWeekInfo(dateKey);
       if (!byWeek.has(wk.weekKey)) {
         byWeek.set(wk.weekKey, { info: wk, days: [] });
       }
-      byWeek.get(wk.weekKey).days.push({ dateKey, entries });
+      byWeek.get(wk.weekKey).days.push({ dateKey, entries, sports });
     });
 
     const sortedWeeks = Array.from(byWeek.values()).sort((a, b) =>
       b.info.weekKey.localeCompare(a.info.weekKey)
     );
 
-    const currentWeekKey = getMonSunWeekInfo(today).weekKey;
-
     list.innerHTML = sortedWeeks
       .map(({ info, days }) => {
         days.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
         const weekAllEntries = days.flatMap((d) => d.entries);
+        const weekAllSports = days.flatMap((d) => d.sports);
         const weekKcal = weekAllEntries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
         const weekProt = weekAllEntries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
         const weekCarbs = weekAllEntries.reduce((acc, e) => acc + (Number(e.carbs) || 0), 0);
         const weekFat = weekAllEntries.reduce((acc, e) => acc + (Number(e.fat) || 0), 0);
+        const weekSportKcal = weekAllSports.reduce((acc, s) => acc + (Number(s.calories) || 0), 0);
+        const weekNetKcal = Math.max(0, weekKcal - weekSportKcal);
 
         const dayCount = days.length;
-        const avgKcal = dayCount ? Math.round(weekKcal / dayCount) : 0;
+        const avgKcal = dayCount ? Math.round((weekSportKcal > 0 ? weekNetKcal : weekKcal) / dayCount) : 0;
         const avgProt = dayCount ? Math.round(weekProt / dayCount) : 0;
 
         const isCurrentWeek = info.weekKey === currentWeekKey;
@@ -2567,19 +2608,36 @@
         const weekHeading = isCurrentWeek
           ? "Cette semaine"
           : `Semaine du ${info.monday.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}`;
+        const defaultSportDateForWeek = isCurrentWeek ? today : info.sundayIso;
 
         const daysHtml = days
-          .map(({ dateKey, entries }) => {
+          .map(({ dateKey, entries, sports }) => {
             const dayKcal = entries.reduce((acc, e) => acc + (Number(e.calories) || 0), 0);
             const dayProt = entries.reduce((acc, e) => acc + (Number(e.proteins) || 0), 0);
             const dayCarbs = entries.reduce((acc, e) => acc + (Number(e.carbs) || 0), 0);
             const dayFat = entries.reduce((acc, e) => acc + (Number(e.fat) || 0), 0);
+            const daySportKcal = sports.reduce((acc, s) => acc + (Number(s.calories) || 0), 0);
+            const dayNetKcal = Math.max(0, dayKcal - daySportKcal);
 
             const isToday = dateKey === today;
             const isFinishedDay = dateKey < today;
             const dayOpen = nutritionOpenDays.has(dateKey)
               ? nutritionOpenDays.get(dateKey)
               : !isFinishedDay;
+
+            const sportCardsHtml = sports
+              .map(
+                (s) => `
+                  <article class="sport-entry-card">
+                    <div class="sport-entry-info">
+                      <span class="sport-entry-title">${escapeHtml(s.activity || "Séance de sport")}</span>
+                      <span class="badge badge--sport">−${formatNumFr(s.calories)} kcal</span>
+                    </div>
+                    <button type="button" class="icon-btn" data-delete-sport="${escapeHtml(s.id)}" title="Supprimer cette séance" aria-label="Supprimer cette séance">✕</button>
+                  </article>
+                `
+              )
+              .join("");
 
             const cardsHtml = entries
               .map((entry) => {
@@ -2623,16 +2681,22 @@
               })
               .join("");
 
+            const metaBits = [];
+            if (entries.length) metaBits.push(`${entries.length} repas`);
+            if (sports.length) metaBits.push(`${sports.length} ${sports.length > 1 ? "séances sport" : "séance sport"}`);
+
             return `
               <details class="nutrition-day-card ${isToday ? "nutrition-day-card--today" : ""}" data-nut-day="${escapeHtml(dateKey)}" ${dayOpen ? "open" : ""}>
                 <summary class="nutrition-day-summary">
                   <div class="nutrition-day-info">
                     <div class="nutrition-day-title-row">
                       <h4 class="nutrition-day-title">${escapeHtml(formatDetailedDayTitle(dateKey))}</h4>
-                      <span class="nutrition-day-meta">${entries.length} ${entries.length > 1 ? "repas" : "repas"}</span>
+                      <span class="nutrition-day-meta">${escapeHtml(metaBits.join(" · "))}</span>
                     </div>
                     <div class="nutrition-day-totals">
                       <span class="badge badge--audience">${formatNumFr(dayKcal)} kcal</span>
+                      ${daySportKcal > 0 ? `<span class="badge badge--sport">Sport : −${formatNumFr(daySportKcal)} kcal</span>` : ""}
+                      ${daySportKcal > 0 ? `<span class="badge badge--net">Net : ${formatNumFr(dayNetKcal)} kcal</span>` : ""}
                       <span class="badge badge--perso">${formatNumFr(dayProt)} g protéines</span>
                       ${dayCarbs ? `<span class="tag">G : ${formatNumFr(dayCarbs)} g</span>` : ""}
                       ${dayFat ? `<span class="tag">L : ${formatNumFr(dayFat)} g</span>` : ""}
@@ -2641,12 +2705,17 @@
                   <span class="nutrition-chevron" aria-hidden="true">${CHEVRON_DOWN_ICON}</span>
                 </summary>
                 <div class="nutrition-day-entries">
+                  ${sportCardsHtml}
                   ${cardsHtml}
                 </div>
               </details>
             `;
           })
           .join("");
+
+        const weekSportSummaryText = weekSportKcal > 0
+          ? `Sport sur cette semaine : <strong>${weekAllSports.length} ${weekAllSports.length > 1 ? "séances" : "séance"} · −${formatNumFr(weekSportKcal)} kcal brûlées</strong>`
+          : `Sport sur cette semaine : aucune séance enregistrée`;
 
         return `
           <details class="nutrition-week-card ${isFinishedWeek ? "nutrition-week-card--closed" : ""}" data-nut-week="${escapeHtml(info.weekKey)}" ${weekOpen ? "open" : ""}>
@@ -2657,16 +2726,22 @@
                   <span class="nutrition-week-range">${escapeHtml(formatWeekRangeFrench(info.monday, info.sunday))} · ${dayCount} ${dayCount > 1 ? "jours" : "jour"}</span>
                 </div>
                 <div class="nutrition-week-totals">
-                  <span class="badge badge--audience">Total : ${formatNumFr(weekKcal)} kcal</span>
+                  <span class="badge badge--audience">Repas : ${formatNumFr(weekKcal)} kcal</span>
+                  ${weekSportKcal > 0 ? `<span class="badge badge--sport">Sport : −${formatNumFr(weekSportKcal)} kcal (${weekAllSports.length})</span>` : ""}
+                  ${weekSportKcal > 0 ? `<span class="badge badge--net">Net : ${formatNumFr(weekNetKcal)} kcal</span>` : ""}
                   <span class="badge badge--perso">${formatNumFr(weekProt)} g protéines</span>
                   ${weekCarbs ? `<span class="tag">G : ${formatNumFr(weekCarbs)} g</span>` : ""}
                   ${weekFat ? `<span class="tag">L : ${formatNumFr(weekFat)} g</span>` : ""}
-                  <span class="nutrition-avg-hint">· moy. ${formatNumFr(avgKcal)} kcal/j · ${formatNumFr(avgProt)} g prot/j</span>
+                  <span class="nutrition-avg-hint">· moy. ${formatNumFr(avgKcal)} kcal${weekSportKcal > 0 ? " net" : ""}/j · ${formatNumFr(avgProt)} g prot/j</span>
                 </div>
               </div>
               <span class="nutrition-chevron" aria-hidden="true">${CHEVRON_DOWN_ICON}</span>
             </summary>
             <div class="nutrition-week-body">
+              <div class="week-sport-bar">
+                <span>${weekSportSummaryText}</span>
+                <button type="button" class="btn btn--soft btn--xs" data-add-sport-date="${escapeHtml(defaultSportDateForWeek)}">+ Ajouter du sport</button>
+              </div>
               ${daysHtml}
             </div>
           </details>
@@ -3727,7 +3802,55 @@
       showToast("Repas ajouté au suivi du jour.", "ok");
     });
 
+    const openSportForm = (dateIso = getTodayIsoDate()) => {
+      $("nutrition-goals-form").hidden = true;
+      const form = $("nutrition-sport-form");
+      form.hidden = false;
+      $("sport-date").value = dateIso || getTodayIsoDate();
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      $("sport-calories").focus();
+    };
+
+    $("btn-toggle-sport").addEventListener("click", () => {
+      const form = $("nutrition-sport-form");
+      if (form.hidden) {
+        openSportForm(getTodayIsoDate());
+      } else {
+        form.hidden = true;
+      }
+    });
+
+    $("daily-sport-summary").addEventListener("click", (e) => {
+      if (e.target.closest("[data-open-sport-form]")) {
+        openSportForm(getTodayIsoDate());
+      }
+    });
+
+    $("nutrition-sport-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const date = $("sport-date").value || getTodayIsoDate();
+      const activity = $("sport-activity").value.trim() || "Séance de sport";
+      const calories = Math.max(0, Math.round(Number($("sport-calories").value) || 0));
+      if (!calories) return;
+
+      if (!Array.isArray(state.data.sportLog)) state.data.sportLog = [];
+      state.data.sportLog.unshift({
+        id: `s_${Date.now().toString(36)}`,
+        date,
+        activity,
+        calories,
+        createdAt: Date.now(),
+      });
+      $("sport-activity").value = "";
+      $("sport-calories").value = "";
+      $("nutrition-sport-form").hidden = true;
+      markDirty();
+      renderNutrition();
+      showToast(`Séance « ${activity} » (−${calories} kcal) ajoutée !`, "ok");
+    });
+
     $("btn-toggle-goals").addEventListener("click", () => {
+      $("nutrition-sport-form").hidden = true;
       $("nutrition-goals-form").hidden = !$("nutrition-goals-form").hidden;
     });
 
@@ -3757,6 +3880,21 @@
     );
 
     $("nutrition-log-list").addEventListener("click", (e) => {
+      const addSportBtn = e.target.closest("[data-add-sport-date]");
+      if (addSportBtn) {
+        openSportForm(addSportBtn.dataset.addSportDate);
+        return;
+      }
+      const delSportBtn = e.target.closest("[data-delete-sport]");
+      if (delSportBtn) {
+        if (!confirm("Supprimer cette séance de sport ?")) return;
+        const id = delSportBtn.dataset.deleteSport;
+        state.data.sportLog = (state.data.sportLog || []).filter((item) => item.id !== id);
+        markDirty();
+        renderNutrition();
+        showToast("Séance de sport supprimée.");
+        return;
+      }
       const editBtn = e.target.closest("[data-edit-nutrition]");
       if (editBtn) {
         openNutritionEditModal(editBtn.dataset.editNutrition);
